@@ -8,6 +8,7 @@ import {
   type CustomRoleRow,
 } from "@/components/app/workspace-roles-panel";
 import { WorkspaceScimPanel } from "@/components/app/workspace-scim-panel";
+import { WorkspaceWebhooksPanel } from "@/components/app/workspace-webhooks-panel";
 import { CopyButton } from "@/components/results/copy-button";
 import { formatDate } from "@/components/results/format";
 import { Badge } from "@/components/ui/badge";
@@ -974,6 +975,9 @@ export function WorkspaceManager({
           {isOwner && <WorkspaceScimPanel workspaceId={current.id} />}
 
           {canManage && <ApiKeysPanel key={current.id} workspaceId={current.id} />}
+          {canManage && (
+            <WorkspaceWebhooksPanel key={`webhooks-${current.id}`} workspaceId={current.id} />
+          )}
         </>
       )}
 

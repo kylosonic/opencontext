@@ -197,6 +197,16 @@ const ENDPOINTS = [
     "Revoke a workspace-scoped API key.",
   ],
   [
+    "GET / POST / PATCH / DELETE",
+    "/api/workspaces/[id]/webhooks",
+    "Manage signed workspace job webhooks for roles with webhooks:manage.",
+  ],
+  [
+    "POST / GET",
+    "/api/workspaces/[id]/webhooks/[webhookId]/test & /deliveries",
+    "Send a signed test event or inspect the last 20 delivery attempts.",
+  ],
+  [
     "GET",
     "/api/billing/status",
     "Read configured billing mode, usage-billing flag, and subscription state for a personal or team scope.",
