@@ -55,6 +55,11 @@ const ENDPOINTS = [
     "/api/jobs",
     "List accessible personal or team jobs, newest first (filter via q, status, workspaceId, sourceKind).",
   ],
+  [
+    "GET",
+    "/api/search",
+    "Search accessible job names, transcripts, OCR, visual text, and visible frame text with scoped pagination.",
+  ],
   ["GET", "/api/jobs/[id]", "Read a job's current state and stage progress."],
   [
     "PATCH",

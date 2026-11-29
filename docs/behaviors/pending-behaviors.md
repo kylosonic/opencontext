@@ -23,6 +23,7 @@ These previously deferred capabilities are now implemented (`apps/web/src/app/do
 - **Developer API keys and SDKs** — Personal/workspace scopes, hashed keys, browser key management, a fetch-based TypeScript SDK, a Python SDK, and `opencontext cloud submit` for API-key workflows.
 - **Signed outbound job webhooks** — Workspace-managed HMAC-SHA256 endpoints receive completion, partial, and failure metadata, with SSRF-pinned delivery, encrypted signing secrets, idempotency, five-attempt retry, and delivery history.
 - **Browser screen recording** — Tab/window/display capture with optional microphone mixing, pause/resume, bounded recording size and duration, preview/discard, and direct handoff to resumable WebM/MP4 uploads.
+- **Workspace evidence search** — Tenant-scoped search across transcript, OCR, visual descriptions, visible frame text, and job names with snippets, source filters, pagination, and timestamp deep links.
 
 ## Still unimplemented
 

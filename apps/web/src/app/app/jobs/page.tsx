@@ -52,6 +52,7 @@ export default async function JobsPage() {
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
+                <ButtonLink href="/app/search" variant="ghost" size="sm">Search</ButtonLink>
                 <ButtonLink href="/app/teams" variant="ghost" size="sm">Teams</ButtonLink>
                 <ButtonLink href="/app/usage" variant="ghost" size="sm">Usage</ButtonLink>
                 <ButtonLink href="/app/new" size="sm">New analysis</ButtonLink>
