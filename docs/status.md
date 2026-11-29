@@ -1,6 +1,6 @@
 # Project Status
 
-Last verified: 2026-11-26
+Last verified: 2026-11-29
 
 This page describes the repository and verification evidence, not a guarantee
 about the current Vercel deployment or future releases.
@@ -142,10 +142,20 @@ about the current Vercel deployment or future releases.
   draft invoices. When Stripe usage billing is explicitly enabled, positive
   records are also posted as idempotent invoice items and retried by the
   operations reconciliation job.
+- Stripe test-mode billing was verified end to end in production on
+  2026-11-29: hosted Checkout rendered the configured $0 test plan, a
+  subscription became active through the signed webhook, Billing Portal loaded,
+  and four completed video analyses produced one idempotent 1-cent invoice item
+  each. Reconciliation did not replay synced usage. Live mode, tax, refunds,
+  dunning, and final invoice policy remain disabled.
 - PostgreSQL pooling is bounded through environment-controlled connection,
   idle, and acquisition settings. A repository script can preview or apply a
   Vercel WAF policy while preserving existing rules, and a weekly OWASP ZAP
   baseline workflow targets a configured staging URL.
+- The latest successful `main` post-deploy smoke ran on 2026-11-26. The OWASP
+  ZAP baseline workflow completed successfully on 2026-11-25 against its
+  ephemeral synthetic-data staging stack. These are automated checks and do not
+  replace independent penetration testing.
 - `render.yaml` defines a persistent worker with a durable model cache and
   graceful shutdown. It is a deployment blueprint; live-host evidence is still
   pending.
@@ -199,6 +209,10 @@ idle poll. It is a real worker, not a simulation, but it still depends on
 GitHub-hosted runners and cron scheduling rather than a dedicated host with
 restart evidence. The workflow also blocks continuous execution if the
 repository becomes private unless an explicit billing override is configured.
+Production also holds a fine-grained, repository-scoped GitHub token for the
+`job-queued` dispatch path. A post-cleanup video job entered `ANALYZING` in
+seconds while GitHub created a matching `repository_dispatch` run, confirming
+that immediate wake-up works independently of the delayed cron fallback.
 
 The 2026-11-21 production smoke covered ten ordered source images with 10
 visual observations, a standalone JPEG with one observation, a 5.06-second
