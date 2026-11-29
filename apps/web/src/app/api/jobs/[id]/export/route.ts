@@ -1,17 +1,12 @@
-import { auth } from "@/auth";
-import {
-  errorResponse,
-  rateLimitDeniedResponse,
-  withErrorHandling,
-} from "@/server/api-helpers";
+import { withErrorHandling } from "@/server/api-helpers";
 import { getJob } from "@/server/jobs";
 import { buildResultView } from "@/server/jobs/jobViews";
 import { loadJobResultsData } from "@/server/jobs/loadJobResults";
+import { applyRateLimitHeaders, RATE_LIMITS } from "@/server/security/rate-limit";
 import {
-  applyRateLimitHeaders,
-  consumeRateLimit,
-  RATE_LIMITS,
-} from "@/server/security/rate-limit";
+  errorWithLimit,
+  requireAuthWithLimit,
+} from "@/server/session-guard";
 
 export const runtime = "nodejs";
 
@@ -20,37 +15,51 @@ type RouteContext = { params: Promise<{ id: string }> };
 /** Owner-only Markdown or JSON export for a terminal analysis. */
 export async function GET(request: Request, context: RouteContext): Promise<Response> {
   return withErrorHandling(async () => {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return errorResponse("UNAUTHORIZED", "Sign in required");
-    }
-    const limit = await consumeRateLimit(
-      `export:${session.user.id}`,
-      RATE_LIMITS.export.limit,
-      RATE_LIMITS.export.windowMs,
-    );
-    if (!limit.allowed) {
-      return rateLimitDeniedResponse(limit, "Export");
-    }
+    const authState = await requireAuthWithLimit(request, {
+      namespace: "export",
+      budget: RATE_LIMITS.export,
+      subject: "Export",
+      requiredScope: "exports:read",
+    });
+    if (authState.kind !== "OK") return authState.response;
 
     const format = new URL(request.url).searchParams.get("format") ?? "markdown";
     if (format !== "markdown" && format !== "json") {
-      return errorResponse(
+      return errorWithLimit(
         "VALIDATION_ERROR",
         "Export format must be markdown or json",
+        authState.limit,
       );
     }
 
     const { id } = await context.params;
-    const result = await getJob(id, session.user.id);
+    const result = await getJob(id, authState.userId);
     if (result.kind === "NOT_FOUND") {
-      return errorResponse("NOT_FOUND", "Job not found");
+      return errorWithLimit("NOT_FOUND", "Job not found", authState.limit);
     }
     if (result.kind === "FORBIDDEN") {
-      return errorResponse("FORBIDDEN", "You don't have access to this job");
+      return errorWithLimit(
+        "FORBIDDEN",
+        "You don't have access to this job",
+        authState.limit,
+      );
+    }
+    if (
+      authState.authType === "API_KEY" &&
+      result.job.workspaceId !== authState.workspaceId
+    ) {
+      return errorWithLimit(
+        "FORBIDDEN",
+        "API key cannot export this job",
+        authState.limit,
+      );
     }
     if (result.job.status !== "COMPLETED" && result.job.status !== "PARTIAL") {
-      return errorResponse("NOT_FOUND", "This job has no generated context to export");
+      return errorWithLimit(
+        "NOT_FOUND",
+        "This job has no generated context to export",
+        authState.limit,
+      );
     }
 
     const data = await loadJobResultsData(id);
@@ -58,7 +67,11 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
     const filename = safeFilename(result.job.displayName);
     if (format === "markdown") {
       if (!view.markdown) {
-        return errorResponse("NOT_FOUND", "This job has no Markdown export");
+        return errorWithLimit(
+          "NOT_FOUND",
+          "This job has no Markdown export",
+          authState.limit,
+        );
       }
       return applyRateLimitHeaders(new Response(view.markdown, {
         headers: {
@@ -67,7 +80,7 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
           "Cache-Control": "private, no-store",
           "X-Content-Type-Options": "nosniff",
         },
-      }), limit);
+      }), authState.limit);
     }
 
     return applyRateLimitHeaders(new Response(JSON.stringify(view.json, null, 2), {
@@ -77,7 +90,7 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
       },
-    }), limit);
+    }), authState.limit);
   });
 }
 

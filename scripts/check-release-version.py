@@ -67,6 +67,7 @@ def main(argv: list[str] | None = None) -> int:
         "web": root / "apps" / "web" / "package.json",
         "config": root / "packages" / "config" / "package.json",
         "schemas": root / "packages" / "schemas" / "package.json",
+        "sdk": root / "packages" / "sdk" / "package.json",
     }
     npm_versions = {name: _json_version(path) for name, path in npm_paths.items()}
     lock = json.loads((root / "package-lock.json").read_text(encoding="utf-8"))
@@ -76,6 +77,7 @@ def main(argv: list[str] | None = None) -> int:
         "web": lock_packages.get("apps/web", {}).get("version"),
         "config": lock_packages.get("packages/config", {}).get("version"),
         "schemas": lock_packages.get("packages/schemas", {}).get("version"),
+        "sdk": lock_packages.get("packages/sdk", {}).get("version"),
     }
     action_version = _action_default_version(root / "action.yml")
     values = {

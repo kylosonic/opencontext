@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
-import { auth } from "@/auth";
 import { errorResponse, withErrorHandling } from "@/server/api-helpers";
+import { prisma } from "@/server/db/prisma";
 import {
   applyRateLimitHeaders,
-  consumeRateLimit,
   RATE_LIMITS,
 } from "@/server/security/rate-limit";
 import { cancelUpload } from "@/server/uploads";
+import {
+  errorWithLimit,
+  requireAuthWithLimit,
+} from "@/server/session-guard";
 
 export const runtime = "nodejs";
 
@@ -15,29 +18,32 @@ type RouteContext = { params: Promise<{ id: string }> };
 /** DELETE /api/uploads/[id] - abort an upload and remove its temporary object. */
 export async function DELETE(_request: Request, context: RouteContext): Promise<Response> {
   return withErrorHandling(async () => {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return errorResponse("UNAUTHORIZED", "Sign in required");
-    }
-    const limit = await consumeRateLimit(
-      `upload-cancel:${session.user.id}`,
-      RATE_LIMITS.uploadCancel.limit,
-      RATE_LIMITS.uploadCancel.windowMs,
-    );
-    if (!limit.allowed) {
-      return applyRateLimitHeaders(
-        errorResponse(
-          limit.unavailable ? "INTERNAL" : "RATE_LIMITED",
-          limit.unavailable
-            ? "Upload cancellation is temporarily unavailable — try again shortly"
-            : `Upload cancellation limit reached — try again in ${limit.retryAfterSec} seconds`,
-        ),
-        limit,
-      );
-    }
+    const authState = await requireAuthWithLimit(_request, {
+      namespace: "upload-cancel",
+      budget: RATE_LIMITS.uploadCancel,
+      subject: "Upload cancellation",
+      requiredScope: "uploads:write",
+    });
+    if (authState.kind !== "OK") return authState.response;
 
     const { id } = await context.params;
-    const result = await cancelUpload(id, session.user.id);
+    if (authState.authType === "API_KEY") {
+      const intent = await prisma.uploadIntent.findFirst({
+        where: { id, userId: authState.userId },
+        select: { workspaceId: true },
+      });
+      if (!intent) {
+        return errorWithLimit("NOT_FOUND", "Upload intent not found", authState.limit);
+      }
+      if (intent.workspaceId !== authState.workspaceId) {
+        return errorWithLimit(
+          "FORBIDDEN",
+          "API key cannot cancel this upload",
+          authState.limit,
+        );
+      }
+    }
+    const result = await cancelUpload(id, authState.userId);
     switch (result.kind) {
       case "NOT_FOUND":
         return errorResponse("NOT_FOUND", "Upload intent not found");
@@ -50,7 +56,7 @@ export async function DELETE(_request: Request, context: RouteContext): Promise<
         );
       case "OK": {
         const response = new NextResponse(null, { status: 204 });
-        return applyRateLimitHeaders(response, limit);
+        return applyRateLimitHeaders(response, authState.limit);
       }
     }
   });

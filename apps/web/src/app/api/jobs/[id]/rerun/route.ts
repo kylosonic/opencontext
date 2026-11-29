@@ -3,11 +3,12 @@ import { DetailLevelSchema } from "@kylosonic/opencontext-schemas";
 import { withErrorHandling } from "@/server/api-helpers";
 import { rerunJob } from "@/server/jobs";
 import { RATE_LIMITS } from "@/server/security/rate-limit";
+import { getJob } from "@/server/jobs";
 import {
   errorWithLimit,
   jsonWithLimit,
   parseValidatedJson,
-  requireSessionWithLimit,
+  requireAuthWithLimit,
 } from "@/server/session-guard";
 
 export const runtime = "nodejs";
@@ -27,11 +28,12 @@ export async function POST(
   context: RouteContext,
 ): Promise<Response> {
   return withErrorHandling(async () => {
-    const authState = await requireSessionWithLimit(
-      "job-rerun",
-      RATE_LIMITS.jobRerun,
-      "Job re-runs",
-    );
+    const authState = await requireAuthWithLimit(request, {
+      namespace: "job-rerun",
+      budget: RATE_LIMITS.jobRerun,
+      subject: "Job re-runs",
+      requiredScope: "jobs:write",
+    });
     if (authState.kind !== "OK") return authState.response;
     const parsed = await parseValidatedJson(
       request,
@@ -43,6 +45,25 @@ export async function POST(
     if (!parsed.ok) return parsed.response;
 
     const { id } = await context.params;
+    if (authState.authType === "API_KEY") {
+      const existing = await getJob(id, authState.userId);
+      if (existing.kind !== "OK") {
+        return errorWithLimit(
+          existing.kind,
+          existing.kind === "NOT_FOUND"
+            ? "Job not found"
+            : "You don't have access to this job",
+          authState.limit,
+        );
+      }
+      if (existing.job.workspaceId !== authState.workspaceId) {
+        return errorWithLimit(
+          "FORBIDDEN",
+          "API key cannot re-run this job",
+          authState.limit,
+        );
+      }
+    }
     const result = await rerunJob(id, authState.userId, parsed.data.detailLevel);
     if (result.kind === "NOT_FOUND") {
       return errorWithLimit("NOT_FOUND", "Job not found", authState.limit);

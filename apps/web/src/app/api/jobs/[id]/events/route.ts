@@ -1,16 +1,11 @@
-import { auth } from "@/auth";
-import {
-  errorResponse,
-  rateLimitDeniedResponse,
-  withErrorHandling,
-} from "@/server/api-helpers";
+import { errorResponse, withErrorHandling } from "@/server/api-helpers";
 import { prisma } from "@/server/db/prisma";
 import { getJob } from "@/server/jobs";
 import {
   applyRateLimitHeaders,
-  consumeRateLimit,
   RATE_LIMITS,
 } from "@/server/security/rate-limit";
+import { requireAuthWithLimit } from "@/server/session-guard";
 import type { JobStatus } from "@kylosonic/opencontext-schemas";
 
 export const runtime = "nodejs";
@@ -54,35 +49,36 @@ export async function GET(
   context: RouteContext,
 ): Promise<Response> {
   return withErrorHandling(async () => {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return errorResponse("UNAUTHORIZED", "Sign in required");
-    }
-    const limit = await consumeRateLimit(
-      `job-events:${session.user.id}`,
-      RATE_LIMITS.jobRead.limit,
-      RATE_LIMITS.jobRead.windowMs,
-    );
-    if (!limit.allowed) {
-      return rateLimitDeniedResponse(limit, "Live job connection");
-    }
+    const authState = await requireAuthWithLimit(request, {
+      namespace: "job-events",
+      budget: RATE_LIMITS.jobRead,
+      subject: "Live job connection",
+      requiredScope: "jobs:read",
+    });
+    if (authState.kind !== "OK") return authState.response;
 
     const { id } = await context.params;
-    const initial = await getJob(id, session.user.id);
+    const initial = await getJob(id, authState.userId);
     if (initial.kind === "NOT_FOUND") {
       return errorResponse("NOT_FOUND", "Job not found");
     }
     if (initial.kind === "FORBIDDEN") {
       return errorResponse("FORBIDDEN", "You don't have access to this job");
     }
+    if (
+      authState.authType === "API_KEY" &&
+      initial.job.workspaceId !== authState.workspaceId
+    ) {
+      return errorResponse("FORBIDDEN", "API key cannot access this job");
+    }
 
     const encoder = new TextEncoder();
-    const userId = session.user.id;
+    const userId = authState.userId;
     const currentStreams = activeStreams.get(userId) ?? 0;
     if (currentStreams >= MAX_CONCURRENT_STREAMS) {
       return applyRateLimitHeaders(
         errorResponse("RATE_LIMITED", "Too many concurrent live updates — close another tab or wait"),
-        limit,
+        authState.limit,
       );
     }
     activeStreams.set(userId, currentStreams + 1);
@@ -160,8 +156,12 @@ export async function GET(
                 }
                 const cursor = `${current.updatedAt.toISOString()}:${current.status}`;
                 if (cursor !== lastCursor) {
-                  const detail = await getJob(id, userId);
-                  if (detail.kind !== "OK") {
+              const detail = await getJob(id, userId);
+              if (
+                detail.kind !== "OK" ||
+                (authState.authType === "API_KEY" &&
+                  detail.job.workspaceId !== authState.workspaceId)
+              ) {
                     send("access-revoked", { id });
                     close();
                     break;
@@ -208,6 +208,6 @@ export async function GET(
         Connection: "keep-alive",
         "X-Accel-Buffering": "no",
       },
-    }), limit);
+    }), authState.limit);
   });
 }

@@ -1,18 +1,13 @@
-import { NextResponse } from "next/server";
 import { z } from "zod";
 import { SourceKindSchema } from "@kylosonic/opencontext-schemas";
-import { auth } from "@/auth";
 import { listJobs, type JobStatusFilter } from "@/server/jobs";
+import { withErrorHandling } from "@/server/api-helpers";
+import { RATE_LIMITS } from "@/server/security/rate-limit";
 import {
-  errorResponse,
-  rateLimitDeniedResponse,
-  withErrorHandling,
-} from "@/server/api-helpers";
-import {
-  applyRateLimitHeaders,
-  consumeRateLimit,
-  RATE_LIMITS,
-} from "@/server/security/rate-limit";
+  errorWithLimit,
+  jsonWithLimit,
+  requireAuthWithLimit,
+} from "@/server/session-guard";
 
 export const runtime = "nodejs";
 
@@ -34,18 +29,13 @@ function nonEmptyParam(url: URL, name: string): string | undefined {
  */
 export async function GET(request: Request): Promise<Response> {
   return withErrorHandling(async () => {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return errorResponse("UNAUTHORIZED", "Sign in required");
-    }
-    const limit = await consumeRateLimit(
-      `jobs-read:${session.user.id}`,
-      RATE_LIMITS.jobsRead.limit,
-      RATE_LIMITS.jobsRead.windowMs,
-    );
-    if (!limit.allowed) {
-      return rateLimitDeniedResponse(limit, "Job list");
-    }
+    const authState = await requireAuthWithLimit(request, {
+      namespace: "jobs-read",
+      budget: RATE_LIMITS.jobsRead,
+      subject: "Job list",
+      requiredScope: "jobs:read",
+    });
+    if (authState.kind !== "OK") return authState.response;
     const url = new URL(request.url);
     const parsed = QuerySchema.safeParse({
       q: nonEmptyParam(url, "q"),
@@ -54,17 +44,33 @@ export async function GET(request: Request): Promise<Response> {
       sourceKind: nonEmptyParam(url, "sourceKind"),
     });
     if (!parsed.success) {
-      return applyRateLimitHeaders(
-        errorResponse("VALIDATION_ERROR", "Invalid job list filter parameter"),
-        limit,
+      return errorWithLimit(
+        "VALIDATION_ERROR",
+        "Invalid job list filter parameter",
+        authState.limit,
       );
     }
-    const jobs = await listJobs(session.user.id, {
+    const requestedWorkspace = parsed.data.workspaceId;
+    if (
+      authState.authType === "API_KEY" &&
+      requestedWorkspace !== undefined &&
+      requestedWorkspace !== (authState.workspaceId ?? "personal")
+    ) {
+      return errorWithLimit(
+        "FORBIDDEN",
+        "API key cannot access that workspace",
+        authState.limit,
+      );
+    }
+    const jobs = await listJobs(authState.userId, {
       q: parsed.data.q,
       status: parsed.data.status as JobStatusFilter | undefined,
-      workspaceId: parsed.data.workspaceId,
+      workspaceId:
+        authState.authType === "API_KEY"
+          ? (authState.workspaceId ?? "personal")
+          : requestedWorkspace,
       sourceKind: parsed.data.sourceKind,
     });
-    return applyRateLimitHeaders(NextResponse.json(jobs), limit);
+    return jsonWithLimit(jobs, authState.limit);
   });
 }

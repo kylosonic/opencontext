@@ -20,10 +20,11 @@ These previously deferred capabilities are now implemented (`apps/web/src/app/do
 - **Context compression, plugin system & local GPU inference** — Redundancy merging and token-budget capping (`compression.py`), `WorkerPlugin` frame/context hooks (`plugins.py` + `opencontext plugins list`), CUDA/hardware detection (`hardware.py`), and `docker/worker.gpu.Dockerfile`.
 - **Real-time status channels** — Server-Sent Events stream at `/api/jobs/[id]/events` with automatic polling fallback.
 - **GitHub Actions agent integration** — Root composite action for repository-local analysis, Markdown/JSON context, and implementation briefs; `uvx` provides an ephemeral CLI path from the existing PyPI release.
+- **Developer API keys and SDKs** — Personal/workspace scopes, hashed keys, browser key management, a fetch-based TypeScript SDK, a Python SDK, and `opencontext cloud submit` for API-key workflows.
 
 ## Still unimplemented
 
-1. **Additional agent-specific integrations** beyond MCP and GitHub Actions, such as hosted SDK-specific wrappers or chat-platform connectors.
+1. **Additional agent-specific integrations** beyond MCP, GitHub Actions, and the TypeScript/Python SDKs, such as chat-platform connectors.
 2. **Additional CLI distribution channels** beyond PyPI/`uvx`, such as signed standalone binaries or package-manager formulas.
 3. **Real-time streaming processing.**
 4. **Metered billing checkout** — self-service usage aggregation (`/app/usage`), idempotent recording, monthly JSON/CSV draft exports, and optional Stripe subscription Checkout/Billing Portal exist. Automatic metered usage submission, tax, final invoicing, and refund policy remain pending.

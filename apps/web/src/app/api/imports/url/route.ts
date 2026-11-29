@@ -1,14 +1,16 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { auth } from "@/auth";
 import { DetailLevelSchema } from "@kylosonic/opencontext-schemas";
 import { errorResponse, readJsonBody, withErrorHandling } from "@/server/api-helpers";
 import { importRemoteUrl, RemoteImportError } from "@/server/imports/remote";
 import {
   applyRateLimitHeaders,
-  consumeRateLimit,
   RATE_LIMITS,
 } from "@/server/security/rate-limit";
+import {
+  errorWithLimit,
+  requireAuthWithLimit,
+} from "@/server/session-guard";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -23,40 +25,46 @@ const UrlImportSchema = z
 
 export async function POST(request: Request): Promise<Response> {
   return withErrorHandling(async () => {
-    const session = await auth();
-    if (!session?.user?.id) return errorResponse("UNAUTHORIZED", "Sign in required");
-    const limit = await consumeRateLimit(
-      `url-import:${session.user.id}`,
-      RATE_LIMITS.urlImport.limit,
-      RATE_LIMITS.urlImport.windowMs,
-    );
-    if (!limit.allowed) {
-      return applyRateLimitHeaders(
-        errorResponse(
-          limit.unavailable ? "INTERNAL" : "RATE_LIMITED",
-          limit.unavailable
-            ? "URL import is temporarily unavailable"
-            : "URL import limit reached — try again later",
-        ),
-        limit,
-      );
-    }
+    const authState = await requireAuthWithLimit(request, {
+      namespace: "url-import",
+      budget: RATE_LIMITS.urlImport,
+      subject: "URL import",
+      requiredScope: "uploads:write",
+    });
+    if (authState.kind !== "OK") return authState.response;
     const body = await readJsonBody(request, 16_384);
     if (!body.ok) return errorResponse("VALIDATION_ERROR", "Request body must be valid JSON");
     const parsed = UrlImportSchema.safeParse(body.value);
     if (!parsed.success) {
       return errorResponse("VALIDATION_ERROR", "Enter a public HTTP or HTTPS media URL");
     }
+    if (
+      authState.authType === "API_KEY" &&
+      parsed.data.workspaceId !== undefined &&
+      parsed.data.workspaceId !== authState.workspaceId
+    ) {
+      return errorWithLimit(
+        "FORBIDDEN",
+        "API key cannot import into that team",
+        authState.limit,
+      );
+    }
     try {
       const result = await importRemoteUrl({
-        userId: session.user.id,
+        userId: authState.userId,
         url: parsed.data.url,
         detailLevel: parsed.data.detailLevel,
-        ...(parsed.data.workspaceId ? { workspaceId: parsed.data.workspaceId } : {}),
+        ...(authState.authType === "API_KEY"
+          ? authState.workspaceId
+            ? { workspaceId: authState.workspaceId }
+            : {}
+          : parsed.data.workspaceId
+            ? { workspaceId: parsed.data.workspaceId }
+            : {}),
       });
       return applyRateLimitHeaders(
         NextResponse.json({ id: result.jobId }, { status: 201 }),
-        limit,
+        authState.limit,
       );
     } catch (error) {
       if (!(error instanceof RemoteImportError)) throw error;
@@ -71,7 +79,7 @@ export async function POST(request: Request): Promise<Response> {
             : "INTERNAL",
         error.message,
       );
-      return applyRateLimitHeaders(response, limit);
+      return applyRateLimitHeaders(response, authState.limit);
     }
   });
 }

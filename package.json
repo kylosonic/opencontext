@@ -33,7 +33,7 @@
     "test": "npm run test:contracts && npm run test --workspaces --if-present",
     "test:rate-limit-load": "node scripts/rate-limit-load-test.mjs",
     "test:contracts": "node --test scripts/*.test.mjs",
-    "build": "npm run build --workspace @kylosonic/opencontext-schemas && npm run build --workspace web"
+    "build": "npm run build --workspace @kylosonic/opencontext-schemas && npm run build --workspace @kylosonic/opencontext-sdk && npm run build --workspace web"
   },
   "devDependencies": {
     "js-yaml": "^5.5.0"

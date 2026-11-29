@@ -122,6 +122,11 @@ opencontext analyze .artifacts/opencontext-fixture.mp4 --offline \
   redirect revalidation, Content-Length enforcement, byte caps, and stored-content
   validation.
 - Live server-sent job updates with an automatic three-second polling fallback.
+- Personal and workspace-scoped developer API keys with five explicit
+  capabilities, hashed storage, immediate revocation, and one-time token
+  display. The fetch-based TypeScript SDK and Python SDK cover imports,
+  uploads, waiting, and exports; `opencontext cloud submit` exposes the same
+  path from the CLI.
 - Explicit size/MIME validation, worker-token authentication, rate limits,
   retention cleanup, and tested FFmpeg argument handling.
 - Upload cancellation with temporary-object cleanup and immediate retry.
@@ -228,6 +233,7 @@ python -m pip install "opencontext-video[local]==0.1.3"
 opencontext analyze video.mp4 --out context.md --json context.json
 opencontext analyze mockup.png --out image.md --json image.json
 opencontext analyze reference.pdf --out pdf.md --json pdf.json
+opencontext cloud submit video.mp4 --api-key "$OPENCONTEXT_API_KEY" --wait
 ```
 
 The Python package is published as `opencontext-video==0.1.3`. The TypeScript
@@ -235,6 +241,10 @@ contracts are available as `@kylosonic/opencontext-schemas@0.1.3` with ESM and
 declarations. See
 [docs/installable-packages.md](docs/installable-packages.md) and
 [docs/releasing.md](docs/releasing.md).
+
+The fetch-based API client is available as
+`@kylosonic/opencontext-sdk@0.1.3` and supports URL imports, direct and
+multipart uploads, SSE waiting with polling fallback, and Markdown/JSON exports.
 
 Coding agents can use the local MCP server or generate a repository-aware brief
 from an existing result. See
@@ -274,6 +284,7 @@ caches it and runs the test on every build.
 | `apps/web` | Next.js UI, auth, jobs, uploads, worker API, storage adapters |
 | `packages/schemas` | Shared Zod contracts and publishable npm package |
 | `packages/config` | Environment/provider helpers |
+| `packages/sdk` | Fetch-based TypeScript API client |
 | `workers/processor` | Python worker, CLI, FFmpeg, providers, context export |
 | `docs` | Behavior contracts, ADRs, deployment, security, issue drafts |
 

@@ -1,17 +1,15 @@
 import { NextResponse } from "next/server";
-import { auth } from "@/auth";
-import {
-  errorResponse,
-  rateLimitDeniedResponse,
-  withErrorHandling,
-} from "@/server/api-helpers";
+import { errorResponse, withErrorHandling } from "@/server/api-helpers";
 import { storage } from "@/server/storage";
 import { getUploadIntent, storeLocalUpload } from "@/server/uploads";
 import {
   applyRateLimitHeaders,
-  consumeRateLimit,
   RATE_LIMITS,
 } from "@/server/security/rate-limit";
+import {
+  errorWithLimit,
+  requireAuthWithLimit,
+} from "@/server/session-guard";
 
 export const runtime = "nodejs";
 
@@ -23,18 +21,13 @@ type RouteContext = { params: Promise<{ id: string }> };
  */
 export async function PUT(request: Request, context: RouteContext): Promise<Response> {
   return withErrorHandling(async () => {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return errorResponse("UNAUTHORIZED", "Sign in required");
-    }
-    const limit = await consumeRateLimit(
-      `upload-body:${session.user.id}`,
-      RATE_LIMITS.uploadBody.limit,
-      RATE_LIMITS.uploadBody.windowMs,
-    );
-    if (!limit.allowed) {
-      return rateLimitDeniedResponse(limit, "Upload body");
-    }
+    const authState = await requireAuthWithLimit(request, {
+      namespace: "upload-body",
+      budget: RATE_LIMITS.uploadBody,
+      subject: "Upload body",
+      requiredScope: "uploads:write",
+    });
+    if (authState.kind !== "OK") return authState.response;
     if (storage.provider !== "local") {
       return errorResponse(
         "VALIDATION_ERROR",
@@ -43,7 +36,7 @@ export async function PUT(request: Request, context: RouteContext): Promise<Resp
     }
 
     const { id } = await context.params;
-    const lookup = await getUploadIntent(id, session.user.id);
+    const lookup = await getUploadIntent(id, authState.userId);
     if (lookup.kind === "NOT_FOUND") {
       return errorResponse("NOT_FOUND", "Upload intent not found");
     }
@@ -57,6 +50,16 @@ export async function PUT(request: Request, context: RouteContext): Promise<Resp
       return errorResponse(
         "UPLOAD_INCOMPLETE",
         "This upload is already being completed",
+      );
+    }
+    if (
+      authState.authType === "API_KEY" &&
+      lookup.intent.workspaceId !== authState.workspaceId
+    ) {
+      return errorWithLimit(
+        "FORBIDDEN",
+        "API key cannot upload to this destination",
+        authState.limit,
       );
     }
     if (!request.body) {
@@ -78,6 +81,9 @@ export async function PUT(request: Request, context: RouteContext): Promise<Resp
         "Upload size or media type did not match the declared file",
       );
     }
-    return applyRateLimitHeaders(new NextResponse(null, { status: 204 }), limit);
+    return applyRateLimitHeaders(
+      new NextResponse(null, { status: 204 }),
+      authState.limit,
+    );
   });
 }

@@ -149,7 +149,7 @@ function clampDays(raw?: number): number {
 /** Aggregate usage metrics for a personal view or accessible team workspace. */
 export async function usageSummaryForUser(
   userId: string,
-  options: { workspaceId?: string; days?: number } = {},
+  options: { workspaceId?: string; days?: number; personalOnly?: boolean } = {},
 ): Promise<UsageDashboardSummary | null> {
   const days = clampDays(options.days);
   const sinceDate = new Date(Date.now() - days * 86_400_000);
@@ -164,7 +164,11 @@ export async function usageSummaryForUser(
 
   const where: Prisma.UsageRecordWhereInput = workspaceId
     ? { workspaceId, createdAt: { gte: sinceDate } }
-    : { userId, createdAt: { gte: sinceDate } };
+    : {
+        userId,
+        ...(options.personalOnly ? { workspaceId: null } : {}),
+        createdAt: { gte: sinceDate },
+      };
 
   const rows = await prisma.usageRecord.findMany({
     where,

@@ -1,12 +1,14 @@
 import { NextResponse } from "next/server";
 import { UploadIntentRequestSchema } from "@kylosonic/opencontext-schemas";
-import { auth } from "@/auth";
 import { errorResponse, readJsonBody, withErrorHandling } from "@/server/api-helpers";
 import {
   applyRateLimitHeaders,
-  consumeRateLimit,
   RATE_LIMITS,
 } from "@/server/security/rate-limit";
+import {
+  errorWithLimit,
+  requireAuthWithLimit,
+} from "@/server/session-guard";
 import { createUploadIntent } from "@/server/uploads";
 
 export const runtime = "nodejs";
@@ -14,24 +16,13 @@ export const runtime = "nodejs";
 /** POST /api/uploads — create a 15-minute direct-upload intent. */
 export async function POST(request: Request): Promise<Response> {
   return withErrorHandling(async () => {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return errorResponse("UNAUTHORIZED", "Sign in required");
-    }
-    const limit = await consumeRateLimit(
-      `upload-intent:${session.user.id}`,
-      RATE_LIMITS.uploadIntent.limit,
-      RATE_LIMITS.uploadIntent.windowMs,
-    );
-    if (!limit.allowed) {
-      const response = errorResponse(
-        limit.unavailable ? "INTERNAL" : "RATE_LIMITED",
-        limit.unavailable
-          ? "Upload rate limiting is temporarily unavailable — try again shortly"
-          : `Upload limit reached — try again in ${limit.retryAfterSec} seconds`,
-      );
-      return applyRateLimitHeaders(response, limit);
-    }
+    const authState = await requireAuthWithLimit(request, {
+      namespace: "upload-intent",
+      budget: RATE_LIMITS.uploadIntent,
+      subject: "Upload",
+      requiredScope: "uploads:write",
+    });
+    if (authState.kind !== "OK") return authState.response;
 
     const body = await readJsonBody(request, 10_000);
     if (!body.ok) {
@@ -44,9 +35,28 @@ export async function POST(request: Request): Promise<Response> {
     if (!parsed.success) {
       return errorResponse("VALIDATION_ERROR", "Upload intent data is invalid");
     }
+    if (
+      authState.authType === "API_KEY" &&
+      parsed.data.workspaceId !== undefined &&
+      parsed.data.workspaceId !== authState.workspaceId
+    ) {
+      return errorWithLimit(
+        "FORBIDDEN",
+        "API key cannot upload to that team",
+        authState.limit,
+      );
+    }
+    const workspaceId =
+      authState.authType === "API_KEY"
+        ? (authState.workspaceId ?? undefined)
+        : parsed.data.workspaceId;
     const result = await createUploadIntent({
-      userId: session.user.id,
-      ...parsed.data,
+      userId: authState.userId,
+      filename: parsed.data.filename,
+      sizeBytes: parsed.data.sizeBytes,
+      mime: parsed.data.mime,
+      detailLevel: parsed.data.detailLevel,
+      ...(workspaceId ? { workspaceId } : {}),
     });
     if (result.kind === "INVALID") {
       return errorResponse(result.code, result.message);
@@ -61,6 +71,6 @@ export async function POST(request: Request): Promise<Response> {
       },
       { status: 201 },
     );
-    return applyRateLimitHeaders(response, limit);
+    return applyRateLimitHeaders(response, authState.limit);
   });
 }

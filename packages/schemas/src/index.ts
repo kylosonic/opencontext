@@ -19,3 +19,4 @@ export * from "./usage.js";
 export * from "./api.js";
 export * from "./worker.js";
 export * from "./billing.js";
+export * from "./api-key.js";

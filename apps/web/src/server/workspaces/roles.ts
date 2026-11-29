@@ -13,6 +13,7 @@ export const WORKSPACE_PERMISSIONS = [
   "roles:manage",
   "billing:manage",
   "usage:view",
+  "apikeys:manage",
 ] as const;
 
 export type WorkspacePermission = (typeof WORKSPACE_PERMISSIONS)[number];

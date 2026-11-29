@@ -4,7 +4,7 @@ import { RATE_LIMITS } from "@/server/security/rate-limit";
 import {
   errorWithLimit,
   jsonWithLimit,
-  requireSessionWithLimit,
+  requireAuthWithLimit,
 } from "@/server/session-guard";
 
 export const runtime = "nodejs";
@@ -12,15 +12,32 @@ export const runtime = "nodejs";
 /** GET /api/usage — personal or team usage & cost summary for signed-in users. */
 export async function GET(request: Request): Promise<Response> {
   return withErrorHandling(async () => {
-    const authState = await requireSessionWithLimit(
-      "usage-read",
-      RATE_LIMITS.usageRead,
-      "Usage history",
-    );
+    const authState = await requireAuthWithLimit(request, {
+      namespace: "usage-read",
+      budget: RATE_LIMITS.usageRead,
+      subject: "Usage history",
+      requiredScope: "usage:read",
+    });
     if (authState.kind !== "OK") return authState.response;
 
     const url = new URL(request.url);
-    const workspaceId = url.searchParams.get("workspaceId")?.trim() || undefined;
+    const requestedWorkspace =
+      url.searchParams.get("workspaceId")?.trim() || undefined;
+    if (
+      authState.authType === "API_KEY" &&
+      requestedWorkspace !== undefined &&
+      requestedWorkspace !== authState.workspaceId
+    ) {
+      return errorWithLimit(
+        "FORBIDDEN",
+        "API key cannot access that team's usage",
+        authState.limit,
+      );
+    }
+    const workspaceId =
+      authState.authType === "API_KEY"
+        ? (authState.workspaceId ?? undefined)
+        : requestedWorkspace;
     const rawDays = url.searchParams.get("days");
     let days: number | undefined;
     if (rawDays !== null && rawDays !== "") {
@@ -38,6 +55,7 @@ export async function GET(request: Request): Promise<Response> {
     const summary = await usageSummaryForUser(authState.userId, {
       workspaceId,
       days,
+      personalOnly: authState.authType === "API_KEY" && !workspaceId,
     });
     if (!summary) {
       return errorWithLimit(

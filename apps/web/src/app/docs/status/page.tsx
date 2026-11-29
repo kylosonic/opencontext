@@ -34,6 +34,7 @@ export default function StatusPage() {
               "Team-shared jobs, expiring read-only public links, and URL imports",
               "Live job events with automatic polling fallback",
               "Evidence review, Markdown and JSON exports, and retry",
+              "Scoped personal/team API keys, TypeScript and Python SDKs, and cloud CLI submission",
               "Idempotent usage accounting and optional Stripe subscription billing",
               "Local CLI, repository-aware briefs, replay checks, and an MCP server",
             ].map((item) => (

@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
-import { auth } from "@/auth";
 import { errorResponse, withErrorHandling } from "@/server/api-helpers";
+import { prisma } from "@/server/db/prisma";
 import {
   applyRateLimitHeaders,
-  consumeRateLimit,
   RATE_LIMITS,
 } from "@/server/security/rate-limit";
 import { MAX_MULTIPART_CHUNK_BYTES, storeUploadChunk } from "@/server/uploads";
+import {
+  errorWithLimit,
+  requireAuthWithLimit,
+} from "@/server/session-guard";
 
 export const runtime = "nodejs";
 
@@ -18,31 +21,35 @@ export async function PUT(
   context: RouteContext,
 ): Promise<Response> {
   return withErrorHandling(async () => {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return errorResponse("UNAUTHORIZED", "Sign in required");
-    }
-    const limit = await consumeRateLimit(
-      `upload-chunk:${session.user.id}`,
-      RATE_LIMITS.uploadChunk.limit,
-      RATE_LIMITS.uploadChunk.windowMs,
-    );
-    if (!limit.allowed) {
-      return applyRateLimitHeaders(
-        errorResponse(
-          limit.unavailable ? "INTERNAL" : "RATE_LIMITED",
-          limit.unavailable
-            ? "Chunk upload rate limiting is temporarily unavailable"
-            : `Upload rate limit reached — try again in ${limit.retryAfterSec} seconds`,
-        ),
-        limit,
-      );
-    }
+    const authState = await requireAuthWithLimit(request, {
+      namespace: "upload-chunk",
+      budget: RATE_LIMITS.uploadChunk,
+      subject: "Chunk upload",
+      requiredScope: "uploads:write",
+    });
+    if (authState.kind !== "OK") return authState.response;
 
     const { id, partNumber: rawPart } = await context.params;
     const partNumber = Number.parseInt(rawPart, 10);
     if (!/^\d+$/.test(rawPart) || !Number.isSafeInteger(partNumber) || partNumber < 1) {
       return errorResponse("VALIDATION_ERROR", "Part number must be a positive integer");
+    }
+
+    if (authState.authType === "API_KEY") {
+      const intent = await prisma.uploadIntent.findFirst({
+        where: { id, userId: authState.userId },
+        select: { workspaceId: true },
+      });
+      if (!intent) {
+        return errorWithLimit("NOT_FOUND", "Upload intent not found", authState.limit);
+      }
+      if (intent.workspaceId !== authState.workspaceId) {
+        return errorWithLimit(
+          "FORBIDDEN",
+          "API key cannot upload this chunk",
+          authState.limit,
+        );
+      }
     }
 
     const declaredLength = request.headers.get("content-length");
@@ -60,7 +67,7 @@ export async function PUT(
 
     const result = await storeUploadChunk(
       id,
-      session.user.id,
+      authState.userId,
       partNumber,
       new Uint8Array(buffer),
     );
@@ -87,7 +94,7 @@ export async function PUT(
             uploadedPartsCount: result.uploadedPartsCount,
             totalParts: result.totalParts,
           }),
-          limit,
+          authState.limit,
         );
     }
   });

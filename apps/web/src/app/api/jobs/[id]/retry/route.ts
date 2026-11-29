@@ -1,12 +1,12 @@
-import { NextResponse } from "next/server";
-import { auth } from "@/auth";
 import { retryJob } from "@/server/jobs";
-import { errorResponse, withErrorHandling } from "@/server/api-helpers";
+import { withErrorHandling } from "@/server/api-helpers";
+import { getJob } from "@/server/jobs";
+import { RATE_LIMITS } from "@/server/security/rate-limit";
 import {
-  applyRateLimitHeaders,
-  consumeRateLimit,
-  RATE_LIMITS,
-} from "@/server/security/rate-limit";
+  errorWithLimit,
+  jsonWithLimit,
+  requireAuthWithLimit,
+} from "@/server/session-guard";
 
 export const runtime = "nodejs";
 
@@ -19,37 +19,47 @@ export const runtime = "nodejs";
  */
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }): Promise<Response> {
   return withErrorHandling(async () => {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return errorResponse("UNAUTHORIZED", "Sign in required");
-    }
+    const authState = await requireAuthWithLimit(request, {
+      namespace: "job-retry",
+      budget: RATE_LIMITS.jobRetry,
+      subject: "Job retry",
+      requiredScope: "jobs:write",
+    });
+    if (authState.kind !== "OK") return authState.response;
     const { id } = await context.params;
-    const limit = await consumeRateLimit(
-      `job-retry:${session.user.id}`,
-      RATE_LIMITS.jobRetry.limit,
-      RATE_LIMITS.jobRetry.windowMs,
-    );
-    if (!limit.allowed) {
-      return applyRateLimitHeaders(
-        errorResponse(
-          limit.unavailable ? "INTERNAL" : "RATE_LIMITED",
-          limit.unavailable
-            ? "Job retry is temporarily unavailable — try again shortly"
-            : `Retry limit reached — try again in ${limit.retryAfterSec} seconds`,
-        ),
-        limit,
-      );
+    if (authState.authType === "API_KEY") {
+      const existing = await getJob(id, authState.userId);
+      if (existing.kind !== "OK") {
+        return errorWithLimit(
+          existing.kind,
+          existing.kind === "NOT_FOUND"
+            ? "Job not found"
+            : "You don't have access to this job",
+          authState.limit,
+        );
+      }
+      if (existing.job.workspaceId !== authState.workspaceId) {
+        return errorWithLimit(
+          "FORBIDDEN",
+          "API key cannot retry this job",
+          authState.limit,
+        );
+      }
     }
-    const result = await retryJob(id, session.user.id);
+    const result = await retryJob(id, authState.userId);
     if (result.kind === "RETRY_NOT_ALLOWED") {
       if (result.reason === "NOT_FOUND") {
-        return errorResponse("NOT_FOUND", "Job not found");
+        return errorWithLimit("NOT_FOUND", "Job not found", authState.limit);
       }
       if (result.reason === "FORBIDDEN") {
-        return errorResponse("FORBIDDEN", "You don't have access to this job");
+        return errorWithLimit(
+          "FORBIDDEN",
+          "You don't have access to this job",
+          authState.limit,
+        );
       }
-      return errorResponse("RETRY_NOT_ALLOWED", result.reason);
+      return errorWithLimit("RETRY_NOT_ALLOWED", result.reason, authState.limit);
     }
-    return applyRateLimitHeaders(NextResponse.json(result.job), limit);
+    return jsonWithLimit(result.job, authState.limit);
   });
 }

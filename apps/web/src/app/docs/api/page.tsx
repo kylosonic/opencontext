@@ -177,6 +177,26 @@ const ENDPOINTS = [
     "Download a deterministic monthly draft invoice as JSON or CSV (month, format, optional workspaceId).",
   ],
   [
+    "GET / POST",
+    "/api/keys",
+    "List or create personal API keys. Plaintext is returned only at creation.",
+  ],
+  [
+    "DELETE",
+    "/api/keys/[id]",
+    "Revoke a personal API key immediately.",
+  ],
+  [
+    "GET / POST",
+    "/api/workspaces/[id]/keys",
+    "List or create workspace-scoped API keys for roles with apikeys:manage.",
+  ],
+  [
+    "DELETE",
+    "/api/workspaces/[id]/keys/[keyId]",
+    "Revoke a workspace-scoped API key.",
+  ],
+  [
     "GET",
     "/api/billing/status",
     "Read configured billing mode, usage-billing flag, and subscription state for a personal or team scope.",
@@ -214,9 +234,10 @@ export default function JobsApiPage() {
             Create an upload intent, send the file to the returned upload URL,
             and complete the intent (or import a public URL), then subscribe to
             live SSE updates or poll the job. A worker claims queued work,
-            processes it, and reports stage progress. User routes use the
-            signed-in browser session; only worker and operations routes use
-            service bearer tokens.
+            processes it, and reports stage progress. User routes accept either
+            the signed-in browser session or an <code>oc_live_</code> API key
+            with the required scope. Key-management, workspace-governance, and
+            billing routes remain session-only.
           </p>
           <div className="mt-4 overflow-x-auto rounded-lg border border-line">
             <table className="w-full min-w-[34rem] border-collapse text-sm">
@@ -256,6 +277,43 @@ export default function JobsApiPage() {
                 ))}
               </tbody>
             </table>
+          </div>
+        </section>
+
+        <section aria-labelledby="api-keys-title">
+          <h2 id="api-keys-title" className="text-xl font-semibold text-ink">
+            Developer API keys and SDKs
+          </h2>
+          <p className="mt-3">
+            Create personal keys on the usage page or workspace keys from team
+            settings. Keys can grant <code>jobs:read</code>,{" "}
+            <code>jobs:write</code>, <code>uploads:write</code>,{" "}
+            <code>exports:read</code>, and <code>usage:read</code>. A personal
+            key only reaches personal jobs and uploads; a workspace key cannot
+            leave its workspace. Send the token as a Bearer credential:
+          </p>
+          <div className="mt-4">
+            <CodeBlock
+              wrap
+              label="TypeScript SDK"
+              code={`import { OpenContextClient } from "@kylosonic/opencontext-sdk";
+
+const client = new OpenContextClient({
+  baseUrl: "https://opencontext.example.com",
+  apiKey: process.env.OPENCONTEXT_API_KEY,
+});
+const { id } = await client.importUrl("https://example.com/demo.mp4");
+const job = await client.waitForJob(id);
+const markdown = await client.exportMarkdown(id);`}
+            />
+          </div>
+          <div className="mt-3">
+            <CodeBlock
+              wrap
+              label="Python CLI"
+              code={`opencontext cloud submit demo.mp4 \\
+  --api-key "$OPENCONTEXT_API_KEY" --wait`}
+            />
           </div>
         </section>
 

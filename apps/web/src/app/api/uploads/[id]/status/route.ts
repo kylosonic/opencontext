@@ -1,16 +1,15 @@
 import { NextResponse } from "next/server";
-import { auth } from "@/auth";
-import {
-  errorResponse,
-  rateLimitDeniedResponse,
-  withErrorHandling,
-} from "@/server/api-helpers";
+import { errorResponse, withErrorHandling } from "@/server/api-helpers";
+import { prisma } from "@/server/db/prisma";
 import {
   applyRateLimitHeaders,
-  consumeRateLimit,
   RATE_LIMITS,
 } from "@/server/security/rate-limit";
 import { getUploadStatus } from "@/server/uploads";
+import {
+  errorWithLimit,
+  requireAuthWithLimit,
+} from "@/server/session-guard";
 
 export const runtime = "nodejs";
 
@@ -22,21 +21,32 @@ export async function GET(
   context: RouteContext,
 ): Promise<Response> {
   return withErrorHandling(async () => {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return errorResponse("UNAUTHORIZED", "Sign in required");
-    }
-    const limit = await consumeRateLimit(
-      `upload-status:${session.user.id}`,
-      RATE_LIMITS.jobsRead.limit,
-      RATE_LIMITS.jobsRead.windowMs,
-    );
-    if (!limit.allowed) {
-      return rateLimitDeniedResponse(limit, "Upload status");
-    }
+    const authState = await requireAuthWithLimit(_request, {
+      namespace: "upload-status",
+      budget: RATE_LIMITS.jobsRead,
+      subject: "Upload status",
+      requiredScope: "uploads:write",
+    });
+    if (authState.kind !== "OK") return authState.response;
 
     const { id } = await context.params;
-    const result = await getUploadStatus(id, session.user.id);
+    if (authState.authType === "API_KEY") {
+      const intent = await prisma.uploadIntent.findFirst({
+        where: { id, userId: authState.userId },
+        select: { workspaceId: true },
+      });
+      if (!intent) {
+        return errorWithLimit("NOT_FOUND", "Upload intent not found", authState.limit);
+      }
+      if (intent.workspaceId !== authState.workspaceId) {
+        return errorWithLimit(
+          "FORBIDDEN",
+          "API key cannot inspect this upload",
+          authState.limit,
+        );
+      }
+    }
+    const result = await getUploadStatus(id, authState.userId);
     switch (result.kind) {
       case "NOT_FOUND":
         return errorResponse("NOT_FOUND", "Upload intent not found");
@@ -55,7 +65,7 @@ export async function GET(
           "Upload intent is not a resumable chunked upload",
         );
       case "OK":
-        return applyRateLimitHeaders(NextResponse.json(result.status), limit);
+        return applyRateLimitHeaders(NextResponse.json(result.status), authState.limit);
     }
   });
 }
