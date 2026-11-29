@@ -31,6 +31,15 @@ describe("validateUpload (upload.md B1 — authoritative server gate)", () => {
     expect(validateUpload("clip.mov", 1000, "application/octet-stream").ok).toBe(true);
   });
 
+  it("accepts MediaRecorder WebM MIME parameters used by screen capture", () => {
+    expect(
+      validateUpload("recording.webm", 1000, "video/webm;codecs=vp9,opus").ok,
+    ).toBe(true);
+    expect(
+      validateUpload("recording.webm", 1000, "video/webm;codecs=vp8,opus").ok,
+    ).toBe(true);
+  });
+
   it("accepts supported images and returns their source kind", () => {
     const png = validateUpload("mockup.png", 1000, "image/png");
     const jpeg = validateUpload("reference.jpeg", 1000, "image/jpeg");
@@ -143,6 +152,14 @@ describe("validateStoredMedia", () => {
     wide.write("mdat", 12, "ascii");
 
     expect(await validateStoredMedia(wide, "mov")).toEqual({ ok: true });
+  });
+
+  it("accepts EBML/WebM bytes and rejects a non-EBML file named .webm", async () => {
+    const webm = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00]);
+    expect(await validateStoredMedia(webm, "webm")).toEqual({ ok: true });
+    expect(
+      await validateStoredMedia(Buffer.from("not a webm container"), "webm"),
+    ).toMatchObject({ ok: false });
   });
 });
 

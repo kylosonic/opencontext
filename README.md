@@ -121,6 +121,9 @@ opencontext analyze .artifacts/opencontext-fixture.mp4 --offline \
 - Public URL import with DNS/IP SSRF rejection, pinned address resolution,
   redirect revalidation, Content-Length enforcement, byte caps, and stored-content
   validation.
+- In-browser tab/window/screen recording with optional microphone mixing, pause
+  and resume controls, a 10-minute/500 MB safety cap, WebM/MP4 fallback, preview,
+  deterministic media-track cleanup, and direct handoff to resumable uploads.
 - Live server-sent job updates with an automatic three-second polling fallback.
 - Personal and workspace-scoped developer API keys with five explicit
   capabilities, hashed storage, immediate revocation, and one-time token
