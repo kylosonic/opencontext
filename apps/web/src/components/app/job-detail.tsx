@@ -30,6 +30,7 @@ import {
   postJobRetry,
 } from "./api-client";
 import { ConfirmDialog } from "./confirm-dialog";
+import { ConnectorExportPanel } from "./connector-export-panel";
 import { ManageCard } from "./job-share-controls";
 import { SourceGallery } from "./source-gallery";
 import { useJobLiveUpdates } from "./use-job-live-updates";
@@ -424,6 +425,14 @@ export function JobDetailClient({
             onSeek={seekTo}
             selectedTimestamp={selectedTimestamp}
             sourceSlot={sourceSlot}
+            connectorSlot={
+              job.workspaceId ? (
+                <ConnectorExportPanel
+                  jobId={job.id}
+                  workspaceName={job.workspaceName}
+                />
+              ) : null
+            }
           />
           {downloadOriginalUrl && (
             <div className="flex justify-end">

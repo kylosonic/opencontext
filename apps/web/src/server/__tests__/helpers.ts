@@ -6,6 +6,7 @@ import { initialStageStates } from "@/server/jobs";
 
 /** Wipe every table (SQLite FK enforcement is off; order is belt-and-braces). */
 export async function resetDatabase(): Promise<void> {
+  await prisma.workspaceConnector.deleteMany();
   await prisma.webhookDelivery.deleteMany();
   await prisma.webhookEndpoint.deleteMany();
   await prisma.apiKey.deleteMany();

@@ -202,6 +202,26 @@ const ENDPOINTS = [
     "Revoke a workspace-scoped API key.",
   ],
   [
+    "GET",
+    "/api/workspaces/[id]/connectors",
+    "List connector metadata without credentials for connectors:manage roles.",
+  ],
+  [
+    "PUT / DELETE",
+    "/api/workspaces/[id]/connectors/[provider]",
+    "Create, rotate, or remove an encrypted GitHub or Linear issue-tracker configuration.",
+  ],
+  [
+    "POST",
+    "/api/jobs/[id]/connectors/github",
+    "Prefill, create, or comment on a GitHub issue using the job team's configured connector.",
+  ],
+  [
+    "POST",
+    "/api/jobs/[id]/connectors/linear",
+    "Create a Linear issue containing the job's evidence-linked verification brief.",
+  ],
+  [
     "GET / POST / PATCH / DELETE",
     "/api/workspaces/[id]/webhooks",
     "Manage signed workspace job webhooks for roles with webhooks:manage.",

@@ -83,6 +83,12 @@ enum WebhookDeliveryStatus {
   FAILED
 }
 
+enum ConnectorProvider {
+  GITHUB
+  LINEAR
+  SLACK
+}
+
 // ─── Auth.js adapter models (GitHub OAuth via @auth/prisma-adapter) ──────────
 
 model User {
@@ -101,18 +107,19 @@ model User {
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
-  accounts         Account[]
-  sessions         Session[]
-  jobs             Job[]
-  uploadIntents    UploadIntent[]
-  memberships      WorkspaceMember[]
-  sentInvites      WorkspaceInvite[]
-  scimTokens       WorkspaceScimToken[]
-  createdShares    JobShare[]
-  usageRecords     UsageRecord[]
-  billingAccount   BillingAccount?
-  apiKeys          ApiKey[]
-  webhookEndpoints WebhookEndpoint[]
+  accounts          Account[]
+  sessions          Session[]
+  jobs              Job[]
+  uploadIntents     UploadIntent[]
+  memberships       WorkspaceMember[]
+  sentInvites       WorkspaceInvite[]
+  scimTokens        WorkspaceScimToken[]
+  createdShares     JobShare[]
+  usageRecords      UsageRecord[]
+  billingAccount    BillingAccount?
+  apiKeys           ApiKey[]
+  webhookEndpoints  WebhookEndpoint[]
+  createdConnectors WorkspaceConnector[]
 }
 
 model Account {
@@ -280,6 +287,7 @@ model Workspace {
   billingAccount   BillingAccount?
   apiKeys          ApiKey[]
   webhookEndpoints WebhookEndpoint[]
+  connectors       WorkspaceConnector[]
 
   @@index([createdAt])
 }
@@ -342,6 +350,23 @@ model WebhookDelivery {
 
   @@index([status, nextAttemptAt])
   @@index([endpointId, createdAt])
+}
+
+model WorkspaceConnector {
+  id              String            @id @default(cuid())
+  workspaceId     String
+  workspace       Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  provider        ConnectorProvider
+  configJson      Json
+  secretEncrypted String
+  secretPrefix    String
+  createdById     String
+  createdBy       User              @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  @@unique([workspaceId, provider])
+  @@index([workspaceId, updatedAt])
 }
 
 model WorkspaceCustomRole {
