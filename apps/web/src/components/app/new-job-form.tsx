@@ -86,17 +86,25 @@ function clearStoredResumableSession(): void {
  *   URL, then asks the server to verify and finalize the object.
  * - One transfer at a time; a failed transfer never creates a job.
  */
-export function NewJobForm({ workspaces = [] }: { workspaces?: WorkspaceOption[] }) {
+export function NewJobForm({
+  workspaces = [],
+  initialFile = null,
+}: {
+  workspaces?: WorkspaceOption[];
+  initialFile?: File | null;
+}) {
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
   const abortTransferRef = useRef<(() => void) | null>(null);
   const activeUploadIdsRef = useRef<string[]>([]);
   const attemptRef = useRef(0);
   const navigationTimerRef = useRef<number | null>(null);
-  const [files, setFiles] = useState<File[]>([]);
+  const [files, setFiles] = useState<File[]>(() =>
+    initialFile ? [initialFile] : [],
+  );
   const [detailLevel, setDetailLevel] = useState<DetailLevelId>("MEDIUM");
   const [workspaceId, setWorkspaceId] = useState("");
-  const [phase, setPhase] = useState<Phase>("idle");
+  const [phase, setPhase] = useState<Phase>(initialFile ? "ready" : "idle");
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<UploadError | null>(null);
   const [busyNotice, setBusyNotice] = useState<string | null>(null);

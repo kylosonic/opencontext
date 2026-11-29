@@ -29,6 +29,7 @@ export default function StatusPage() {
             {[
               "GitHub sign-in, direct uploads, job tracking, and results",
               "Video, still image, ordered image set, and PDF processing",
+              "In-browser screen recording with optional microphone audio",
               "Audio-only transcription for MP3, M4A, WAV, OGG, AAC, and FLAC",
               "Faster Whisper, OpenAI-compatible audio, and Ollama provider paths",
               "Team-shared jobs, expiring read-only public links, and URL imports",

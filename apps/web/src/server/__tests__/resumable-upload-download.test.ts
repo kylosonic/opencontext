@@ -29,6 +29,12 @@ function makeFakeMp4(totalBytes: number): Uint8Array {
   return bytes;
 }
 
+function makeFakeWebm(totalBytes: number): Uint8Array {
+  const bytes = new Uint8Array(totalBytes);
+  bytes.set([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00]);
+  return bytes;
+}
+
 beforeEach(async () => {
   await resetDatabase();
   await resetStorage();
@@ -153,6 +159,54 @@ describe("resumable chunked uploads and original source downloads", () => {
     );
     expect(delRes.status).toBe(204);
     expect(await prisma.uploadIntent.findUnique({ where: { id: uploadId } })).toBeNull();
+  });
+
+  it("accepts a MediaRecorder WebM MIME and EBML payload through multipart upload", async () => {
+    const user = await createUser();
+    asUser(user.id);
+    const chunkSize = 65_536;
+    const payload = makeFakeWebm(chunkSize + 1_024);
+
+    const initRes = await multipartInitPost(
+      new Request("http://localhost/api/uploads/multipart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          filename: "recording-20261129-141500.webm",
+          sizeBytes: payload.length,
+          mime: "video/webm;codecs=vp9,opus",
+          detailLevel: "MEDIUM",
+          chunkSizeBytes: chunkSize,
+        }),
+      }),
+    );
+    expect(initRes.status).toBe(201);
+    const { uploadId } = (await initRes.json()) as { uploadId: string };
+
+    for (const [index, start] of [0, chunkSize].entries()) {
+      const partNumber = String(index + 1);
+      const end = Math.min(payload.length, start + chunkSize);
+      const partRes = await uploadChunkPut(
+        new Request(`http://localhost/api/uploads/${uploadId}/chunks/${partNumber}`, {
+          method: "PUT",
+          body: Buffer.from(payload.subarray(start, end)),
+        }),
+        { params: Promise.resolve({ id: uploadId, partNumber }) },
+      );
+      const partError = partRes.ok ? null : await partRes.clone().json();
+      expect(partRes.status, JSON.stringify(partError)).toBe(200);
+    }
+
+    const completeRes = await uploadCompletePost(
+      new Request(`http://localhost/api/uploads/${uploadId}/complete`, {
+        method: "POST",
+      }),
+      { params: Promise.resolve({ id: uploadId }) },
+    );
+    expect(completeRes.status).toBe(201);
+    const job = (await completeRes.json()) as { id: string; status: string };
+    expect(job.status).toBe("QUEUED");
+    expect(await storage.get(`jobs/${job.id}/source.webm`)).toEqual(payload);
   });
 
   it("streams original video and image downloads with sanitized attachment headers while enforcing ACL", async () => {

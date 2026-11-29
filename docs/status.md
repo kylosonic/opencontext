@@ -139,6 +139,10 @@ about the current Vercel deployment or future releases.
   and server-sent job events have focused unit and network acceptance coverage.
   URL import tests cover private IPv4/IPv6 ranges, mapped IPv6, credentials,
   custom ports, redirect validation, and a real CC0 image fetch.
+- Browser screen recording supports tab/window/display capture, optional
+  microphone mixing, pause/resume, a 10-minute/500 MB client safety cap,
+  WebM/MP4 MIME fallback, preview/discard, and direct handoff to the resumable
+  upload path.
 - A held-out workflow downloaded 32 far-field AMI conversational clips and 16
   Screen2Words screenshots. A local Faster Whisper `tiny.en` pass measured
   61.83% WER and 43.81% CER; the 16 real screenshots completed fixture-provider

@@ -2,8 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { auth } from "@/auth";
-import { NewJobForm } from "@/components/app/new-job-form";
-import { UrlImportForm } from "@/components/app/url-import-form";
+import { NewAnalysisTabs } from "@/components/app/new-analysis-tabs";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 import { ButtonLink } from "@/components/ui/button";
@@ -77,11 +76,7 @@ export default async function NewAnalysisPage() {
               </div>
             </div>
 
-            <NewJobForm workspaces={workspaces} />
-
-            <div className="mt-6">
-              <UrlImportForm workspaces={workspaces} />
-            </div>
+            <NewAnalysisTabs workspaces={workspaces} />
 
             <p className="mt-6 text-xs leading-relaxed text-ink-faint">
               Want to see the output format first? The{" "}
