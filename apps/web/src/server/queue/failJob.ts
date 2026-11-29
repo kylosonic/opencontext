@@ -5,6 +5,7 @@ import { computeProgress } from "@/server/jobs/progress";
 import { requeueJob, transientBudgetExhausted } from "./requeueJob";
 import { activeLease, LeaseLostError } from "./lease";
 import { recordAnalysisUsage } from "@/server/billing/usage";
+import { enqueueTerminalWebhookDeliveries } from "@/server/webhooks/deliveries";
 
 export interface FailInput {
   stage: string;
@@ -95,6 +96,9 @@ export async function failJob(jobId: string, workerId: string, input: FailInput)
       console.error("Usage record write failed; reconciliation will retry:", error);
     });
   }
+  await enqueueTerminalWebhookDeliveries(terminal).catch((error) => {
+    console.error("Webhook enqueue failed; operations retry will recover:", error);
+  });
   return {
     kind: "TERMINAL",
     job: terminal,

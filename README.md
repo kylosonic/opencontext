@@ -127,6 +127,9 @@ opencontext analyze .artifacts/opencontext-fixture.mp4 --offline \
   display. The fetch-based TypeScript SDK and Python SDK cover imports,
   uploads, waiting, and exports; `opencontext cloud submit` exposes the same
   path from the CLI.
+- Workspace-managed outbound webhooks deliver HMAC-SHA256 signed terminal job
+  events through SSRF-pinned requests, encrypted signing secrets, idempotent
+  event keys, bounded retries, and an operational delivery-history view.
 - Explicit size/MIME validation, worker-token authentication, rate limits,
   retention cleanup, and tested FFmpeg argument handling.
 - Upload cancellation with temporary-object cleanup and immediate retry.

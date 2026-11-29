@@ -21,6 +21,7 @@ These previously deferred capabilities are now implemented (`apps/web/src/app/do
 - **Real-time status channels** — Server-Sent Events stream at `/api/jobs/[id]/events` with automatic polling fallback.
 - **GitHub Actions agent integration** — Root composite action for repository-local analysis, Markdown/JSON context, and implementation briefs; `uvx` provides an ephemeral CLI path from the existing PyPI release.
 - **Developer API keys and SDKs** — Personal/workspace scopes, hashed keys, browser key management, a fetch-based TypeScript SDK, a Python SDK, and `opencontext cloud submit` for API-key workflows.
+- **Signed outbound job webhooks** — Workspace-managed HMAC-SHA256 endpoints receive completion, partial, and failure metadata, with SSRF-pinned delivery, encrypted signing secrets, idempotency, five-attempt retry, and delivery history.
 
 ## Still unimplemented
 

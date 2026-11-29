@@ -2,6 +2,7 @@ import type { Prisma } from "@prisma/client";
 import type { StageState } from "@kylosonic/opencontext-schemas";
 import { prisma } from "@/server/db/prisma";
 import { computeProgress } from "@/server/jobs/progress";
+import { enqueueTerminalWebhookDeliveries } from "@/server/webhooks/deliveries";
 
 /**
  * Queue constants (ADR-0001). The lease is the visibility timeout:
@@ -195,6 +196,12 @@ async function failExhaustedJobs(now: Date): Promise<void> {
       },
     });
     if (failed.count > 0) {
+      const terminal = await prisma.job.findUnique({ where: { id: job.id } });
+      if (terminal) {
+        await enqueueTerminalWebhookDeliveries(terminal).catch((error) => {
+          console.error("Webhook enqueue failed; operations retry will recover:", error);
+        });
+      }
       continue;
     }
   }

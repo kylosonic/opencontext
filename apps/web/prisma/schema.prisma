@@ -77,6 +77,12 @@ enum UsageKind {
   STORAGE
 }
 
+enum WebhookDeliveryStatus {
+  PENDING
+  DELIVERED
+  FAILED
+}
+
 // ─── Auth.js adapter models (GitHub OAuth via @auth/prisma-adapter) ──────────
 
 model User {
@@ -95,17 +101,18 @@ model User {
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
-  accounts       Account[]
-  sessions       Session[]
-  jobs           Job[]
-  uploadIntents  UploadIntent[]
-  memberships    WorkspaceMember[]
-  sentInvites    WorkspaceInvite[]
-  scimTokens     WorkspaceScimToken[]
-  createdShares  JobShare[]
-  usageRecords   UsageRecord[]
-  billingAccount BillingAccount?
-  apiKeys        ApiKey[]
+  accounts         Account[]
+  sessions         Session[]
+  jobs             Job[]
+  uploadIntents    UploadIntent[]
+  memberships      WorkspaceMember[]
+  sentInvites      WorkspaceInvite[]
+  scimTokens       WorkspaceScimToken[]
+  createdShares    JobShare[]
+  usageRecords     UsageRecord[]
+  billingAccount   BillingAccount?
+  apiKeys          ApiKey[]
+  webhookEndpoints WebhookEndpoint[]
 }
 
 model Account {
@@ -196,13 +203,14 @@ model Job {
   updatedAt   DateTime  @updatedAt
   completedAt DateTime?
 
-  media        Media[]
-  segments     TranscriptSegment[]
-  observations VisualObservation[]
-  ocr          OcrObservation[]
-  result       ProcessingResult?
-  shares       JobShare[]
-  usageRecords UsageRecord[]
+  media             Media[]
+  segments          TranscriptSegment[]
+  observations      VisualObservation[]
+  ocr               OcrObservation[]
+  result            ProcessingResult?
+  shares            JobShare[]
+  usageRecords      UsageRecord[]
+  webhookDeliveries WebhookDelivery[]
 
   @@index([userId, createdAt])
   @@index([workspaceId, createdAt])
@@ -258,19 +266,20 @@ model UploadIntent {
 }
 
 model Workspace {
-  id             String                @id @default(cuid())
-  name           String
-  createdAt      DateTime              @default(now())
-  updatedAt      DateTime              @updatedAt
-  members        WorkspaceMember[]
-  customRoles    WorkspaceCustomRole[]
-  invites        WorkspaceInvite[]
-  scimTokens     WorkspaceScimToken[]
-  jobs           Job[]
-  uploads        UploadIntent[]
-  usageRecords   UsageRecord[]
-  billingAccount BillingAccount?
-  apiKeys        ApiKey[]
+  id               String                @id @default(cuid())
+  name             String
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+  members          WorkspaceMember[]
+  customRoles      WorkspaceCustomRole[]
+  invites          WorkspaceInvite[]
+  scimTokens       WorkspaceScimToken[]
+  jobs             Job[]
+  uploads          UploadIntent[]
+  usageRecords     UsageRecord[]
+  billingAccount   BillingAccount?
+  apiKeys          ApiKey[]
+  webhookEndpoints WebhookEndpoint[]
 
   @@index([createdAt])
 }
@@ -293,6 +302,46 @@ model ApiKey {
   @@index([userId, revokedAt])
   @@index([workspaceId, revokedAt])
   @@index([expiresAt])
+}
+
+model WebhookEndpoint {
+  id              String            @id @default(cuid())
+  userId          String
+  user            User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspaceId     String?
+  workspace       Workspace?        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name            String
+  url             String
+  secretEncrypted String
+  secretPrefix    String
+  events          Json
+  enabled         Boolean           @default(true)
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  deliveries      WebhookDelivery[]
+
+  @@index([userId, enabled])
+  @@index([workspaceId, enabled])
+}
+
+model WebhookDelivery {
+  id             String                @id @default(cuid())
+  endpointId     String
+  endpoint       WebhookEndpoint       @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  jobId          String?
+  job            Job?                  @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  eventType      String
+  eventKey       String                @unique
+  status         WebhookDeliveryStatus @default(PENDING)
+  attempts       Int                   @default(0)
+  nextAttemptAt  DateTime?
+  lastHttpStatus Int?
+  lastError      String?
+  deliveredAt    DateTime?
+  createdAt      DateTime              @default(now())
+
+  @@index([status, nextAttemptAt])
+  @@index([endpointId, createdAt])
 }
 
 model WorkspaceCustomRole {

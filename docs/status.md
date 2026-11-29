@@ -91,6 +91,10 @@ about the current Vercel deployment or future releases.
   rate limits, and last-use timestamps throttled to one database write per
   minute. The fetch-based TypeScript SDK, Python SDK, browser management panels,
   and `opencontext cloud submit` share the published Zod request contracts.
+- Workspace webhooks deliver signed completion, partial, and failure metadata
+  with a pinned public destination, AES-256-GCM encrypted signing secrets,
+  idempotent event keys, five-attempt backoff, and scheduled recovery through
+  the authenticated operations workflow.
 - Every remote provider mode has focused 4xx permanent and 408/429/5xx
   transient failure coverage.
 - The public API error catalog is generated from the shared contract and has a

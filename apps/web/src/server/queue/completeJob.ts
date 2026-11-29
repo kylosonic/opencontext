@@ -2,6 +2,7 @@ import type { Job } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import { activeLease, LeaseLostError } from "./lease";
 import { recordAnalysisUsage } from "@/server/billing/usage";
+import { enqueueTerminalWebhookDeliveries } from "@/server/webhooks/deliveries";
 
 export type CompleteResult =
   | { kind: "NOT_FOUND" }
@@ -27,6 +28,9 @@ export async function completeJob(jobId: string, workerId: string): Promise<Comp
     // for the scheduled reconcile pass.
     await recordAnalysisUsage(job.id, "COMPLETED").catch((error) => {
       console.error("Usage record write failed; reconciliation will retry:", error);
+    });
+    await enqueueTerminalWebhookDeliveries(job).catch((error) => {
+      console.error("Webhook enqueue failed; operations retry will recover:", error);
     });
     return { kind: "OK", job };
   }
@@ -66,6 +70,9 @@ export async function completeJob(jobId: string, workerId: string): Promise<Comp
       await recordAnalysisUsage(current.id, "COMPLETED").catch((error) => {
         console.error("Usage record write failed; reconciliation will retry:", error);
       });
+      await enqueueTerminalWebhookDeliveries(current).catch((error) => {
+        console.error("Webhook enqueue failed; operations retry will recover:", error);
+      });
       return { kind: "OK", job: current };
     }
     throw new LeaseLostError(jobId);
@@ -73,6 +80,9 @@ export async function completeJob(jobId: string, workerId: string): Promise<Comp
   const completed = await prisma.job.findUniqueOrThrow({ where: { id: jobId } });
   await recordAnalysisUsage(jobId, "COMPLETED").catch((error) => {
     console.error("Usage record write failed; reconciliation will retry:", error);
+  });
+  await enqueueTerminalWebhookDeliveries(completed).catch((error) => {
+    console.error("Webhook enqueue failed; operations retry will recover:", error);
   });
   return { kind: "OK", job: completed };
 }
