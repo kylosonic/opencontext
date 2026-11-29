@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import logging
+import os
 import re
 import sys
 import tempfile
@@ -52,6 +53,7 @@ from oc_worker.plugins import (
 from oc_worker.providers import build_ocr, build_text, build_transcription, build_vision
 from oc_worker.providers.http_status import provider_session
 from oc_worker.replay import replay_context
+from oc_worker.sdk import OpenContextApiError, OpenContextClient, result_summary
 
 log = logging.getLogger("oc_worker.cli")
 
@@ -585,6 +587,35 @@ def _parser() -> argparse.ArgumentParser:
         dest="json_output",
         help="Emit plugin inventory as JSON.",
     )
+    cloud = commands.add_parser(
+        "cloud",
+        help="Submit a local file or public URL to the hosted OpenContext API",
+    )
+    cloud_sub = cloud.add_subparsers(dest="cloud_action", required=True)
+    submit = cloud_sub.add_parser(
+        "submit",
+        help="Upload/import media with an API key and print the resulting job",
+    )
+    submit.add_argument("source", help="Local media path or public HTTP(S) URL")
+    submit.add_argument(
+        "--api-key",
+        help="API key (defaults to OPENCONTEXT_API_KEY; never printed).",
+    )
+    submit.add_argument(
+        "--base-url",
+        help="OpenContext API URL (defaults to OPENCONTEXT_API_URL).",
+    )
+    submit.add_argument(
+        "--detail-level",
+        choices=[level.value for level in DetailLevel],
+        default=DetailLevel.MEDIUM.value,
+    )
+    submit.add_argument("--workspace", help="Optional workspace id")
+    submit.add_argument(
+        "--wait",
+        action="store_true",
+        help="Wait for a terminal job state before printing the result.",
+    )
     return parser
 
 
@@ -636,6 +667,44 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         log.info("Wrote %s", args.out)
     else:
         print(rendered)
+    return 0
+
+
+def _cmd_cloud_submit(args: argparse.Namespace, settings: Settings) -> int:
+    api_key = args.api_key or os.getenv("OPENCONTEXT_API_KEY")
+    base_url = (
+        args.base_url
+        or os.getenv("OPENCONTEXT_API_URL")
+        or settings.worker_api_url
+    )
+    if not api_key:
+        print("error: provide --api-key or OPENCONTEXT_API_KEY", file=sys.stderr)
+        return 1
+    try:
+        with OpenContextClient(base_url, api_key) as client:
+            if args.source.startswith(("http://", "https://")):
+                job_id = client.import_url(
+                    args.source,
+                    detail_level=args.detail_level,
+                    workspace_id=args.workspace,
+                )
+                job = (
+                    client.wait_for_job(job_id)
+                    if args.wait
+                    else client.get_job(job_id)
+                )
+            else:
+                job = client.upload_file(
+                    Path(args.source).expanduser(),
+                    detail_level=args.detail_level,
+                    workspace_id=args.workspace,
+                )
+                if args.wait:
+                    job = client.wait_for_job(str(job["id"]))
+    except (OSError, ValueError, TimeoutError, OpenContextApiError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(result_summary(job))
     return 0
 
 
@@ -847,6 +916,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "analyze":
         return _cmd_analyze(args, base)
+    if args.command == "cloud" and args.cloud_action == "submit":
+        return _cmd_cloud_submit(args, base)
     return 2
 
 

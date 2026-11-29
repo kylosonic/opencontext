@@ -86,6 +86,11 @@ about the current Vercel deployment or future releases.
 - `opencontext --version` reads installed package metadata, `doctor --json`
   emits ordered readiness checks without credential values, and provider
   factories name invalid settings and missing credentials explicitly.
+- Personal and workspace API keys support scoped read/write/upload/export/usage
+  access, fail-closed expiry/revocation, workspace membership checks, per-key
+  rate limits, and last-use timestamps throttled to one database write per
+  minute. The fetch-based TypeScript SDK, Python SDK, browser management panels,
+  and `opencontext cloud submit` share the published Zod request contracts.
 - Every remote provider mode has focused 4xx permanent and 408/429/5xx
   transient failure coverage.
 - The public API error catalog is generated from the shared contract and has a

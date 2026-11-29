@@ -15,6 +15,17 @@ import { safeMutation } from "@/server/security/request-origin";
  */
 const { auth } = NextAuth(authConfig);
 
+function isApiKeyRoute(pathname: string): boolean {
+  return (
+    pathname === "/api/jobs" ||
+    pathname.startsWith("/api/jobs/") ||
+    pathname === "/api/uploads" ||
+    pathname.startsWith("/api/uploads/") ||
+    pathname === "/api/imports/url" ||
+    pathname === "/api/usage"
+  );
+}
+
 export const proxy = auth((req) => {
   const { pathname, search } = req.nextUrl;
 
@@ -29,7 +40,12 @@ export const proxy = auth((req) => {
     );
   }
 
-  if (!req.auth) {
+  const authorization = req.headers.get("authorization")?.trim() ?? "";
+  const apiKeyRequest =
+    isApiKeyRoute(pathname) &&
+    /^Bearer\s+oc_live_[A-Za-z0-9_-]{32,256}$/i.test(authorization);
+
+  if (!req.auth && !apiKeyRequest) {
     if (pathname.startsWith("/api/")) {
       return NextResponse.json(
         { error: { code: "UNAUTHORIZED", message: "Sign in required" } },
@@ -56,5 +72,6 @@ export const config = {
     "/api/usage",
     "/api/usage/:path*",
     "/api/billing/:path*",
+    "/api/keys/:path*",
   ],
 };

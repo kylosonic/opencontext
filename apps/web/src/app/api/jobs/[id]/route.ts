@@ -1,22 +1,13 @@
-import { NextResponse } from "next/server";
 import { z } from "zod";
-import { auth } from "@/auth";
 import { deleteJob, getJob, renameJob } from "@/server/jobs";
-import {
-  errorResponse,
-  rateLimitDeniedResponse,
-  withErrorHandling,
-} from "@/server/api-helpers";
-import {
-  applyRateLimitHeaders,
-  consumeRateLimit,
-  RATE_LIMITS,
-} from "@/server/security/rate-limit";
+import { withErrorHandling } from "@/server/api-helpers";
+import { RATE_LIMITS } from "@/server/security/rate-limit";
 import {
   errorWithLimit,
   jsonWithLimit,
+  noContentWithLimit,
   parseValidatedJson,
-  requireSessionWithLimit,
+  requireAuthWithLimit,
 } from "@/server/session-guard";
 
 export const runtime = "nodejs";
@@ -34,27 +25,36 @@ const RenameJobSchema = z
  */
 export async function GET(_request: Request, context: RouteContext): Promise<Response> {
   return withErrorHandling(async () => {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return errorResponse("UNAUTHORIZED", "Sign in required");
-    }
-    const limit = await consumeRateLimit(
-      `job-read:${session.user.id}`,
-      RATE_LIMITS.jobRead.limit,
-      RATE_LIMITS.jobRead.windowMs,
-    );
-    if (!limit.allowed) {
-      return rateLimitDeniedResponse(limit, "Job read");
-    }
+    const authState = await requireAuthWithLimit(_request, {
+      namespace: "job-read",
+      budget: RATE_LIMITS.jobRead,
+      subject: "Job read",
+      requiredScope: "jobs:read",
+    });
+    if (authState.kind !== "OK") return authState.response;
     const { id } = await context.params;
-    const result = await getJob(id, session.user.id);
+    const result = await getJob(id, authState.userId);
     if (result.kind === "NOT_FOUND") {
-      return errorResponse("NOT_FOUND", "Job not found");
+      return errorWithLimit("NOT_FOUND", "Job not found", authState.limit);
     }
     if (result.kind === "FORBIDDEN") {
-      return errorResponse("FORBIDDEN", "You don't have access to this job");
+      return errorWithLimit(
+        "FORBIDDEN",
+        "You don't have access to this job",
+        authState.limit,
+      );
     }
-    return applyRateLimitHeaders(NextResponse.json(result.job), limit);
+    if (
+      authState.authType === "API_KEY" &&
+      result.job.workspaceId !== authState.workspaceId
+    ) {
+      return errorWithLimit(
+        "FORBIDDEN",
+        "API key cannot access this job",
+        authState.limit,
+      );
+    }
+    return jsonWithLimit(result.job, authState.limit);
   });
 }
 
@@ -64,11 +64,12 @@ export async function PATCH(
   context: RouteContext,
 ): Promise<Response> {
   return withErrorHandling(async () => {
-    const authState = await requireSessionWithLimit(
-      "job-update",
-      RATE_LIMITS.jobUpdate,
-      "Job updates",
-    );
+    const authState = await requireAuthWithLimit(request, {
+      namespace: "job-update",
+      budget: RATE_LIMITS.jobUpdate,
+      subject: "Job updates",
+      requiredScope: "jobs:write",
+    });
     if (authState.kind !== "OK") return authState.response;
     const parsed = await parseValidatedJson(
       request,
@@ -98,6 +99,16 @@ export async function PATCH(
         authState.limit,
       );
     }
+    if (
+      authState.authType === "API_KEY" &&
+      result.job.workspaceId !== authState.workspaceId
+    ) {
+      return errorWithLimit(
+        "FORBIDDEN",
+        "API key cannot update this job",
+        authState.limit,
+      );
+    }
     return jsonWithLimit(result.job, authState.limit);
   });
 }
@@ -106,28 +117,46 @@ export async function PATCH(
  * DELETE /api/jobs/[id] — owner only; removes stored objects then the
  * rows (jobs.md B10). 204 on success.
  */
-export async function DELETE(_request: Request, context: RouteContext): Promise<Response> {
+export async function DELETE(request: Request, context: RouteContext): Promise<Response> {
   return withErrorHandling(async () => {
-    const session = await auth();
-    if (!session?.user?.id) {
-      return errorResponse("UNAUTHORIZED", "Sign in required");
-    }
-    const limit = await consumeRateLimit(
-      `job-delete:${session.user.id}`,
-      RATE_LIMITS.jobDelete.limit,
-      RATE_LIMITS.jobDelete.windowMs,
-    );
-    if (!limit.allowed) {
-      return rateLimitDeniedResponse(limit, "Job deletion");
-    }
+    const authState = await requireAuthWithLimit(request, {
+      namespace: "job-delete",
+      budget: RATE_LIMITS.jobDelete,
+      subject: "Job deletion",
+      requiredScope: "jobs:write",
+    });
+    if (authState.kind !== "OK") return authState.response;
     const { id } = await context.params;
-    const result = await deleteJob(id, session.user.id);
+    if (authState.authType === "API_KEY") {
+      const existing = await getJob(id, authState.userId);
+      if (existing.kind !== "OK") {
+        return errorWithLimit(
+          existing.kind,
+          existing.kind === "NOT_FOUND"
+            ? "Job not found"
+            : "You don't have access to this job",
+          authState.limit,
+        );
+      }
+      if (existing.job.workspaceId !== authState.workspaceId) {
+        return errorWithLimit(
+          "FORBIDDEN",
+          "API key cannot delete this job",
+          authState.limit,
+        );
+      }
+    }
+    const result = await deleteJob(id, authState.userId);
     if (result.kind === "NOT_FOUND") {
-      return errorResponse("NOT_FOUND", "Job not found");
+      return errorWithLimit("NOT_FOUND", "Job not found", authState.limit);
     }
     if (result.kind === "FORBIDDEN") {
-      return errorResponse("FORBIDDEN", "You don't have access to this job");
+      return errorWithLimit(
+        "FORBIDDEN",
+        "You don't have access to this job",
+        authState.limit,
+      );
     }
-    return applyRateLimitHeaders(new NextResponse(null, { status: 204 }), limit);
+    return noContentWithLimit(authState.limit);
   });
 }

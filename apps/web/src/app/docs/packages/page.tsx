@@ -5,7 +5,7 @@ import { DocsShell } from "@/components/docs-shell";
 export const metadata: Metadata = {
   title: "CLI & packages — OpenContext Docs",
   description:
-    "Analyze media locally with the Python opencontext-video package or install shared TypeScript schemas from npm.",
+    "Analyze media locally, submit jobs with an API key, and install the TypeScript SDK or shared schemas.",
 };
 
 export default function PackagesPage() {
@@ -13,7 +13,7 @@ export default function PackagesPage() {
     <DocsShell
       kicker="Local tools"
       title="CLI & packages"
-      description="The Python package can analyze local media without a web account. The npm package provides the shared TypeScript data contracts."
+      description="The Python package supports local and hosted analysis. The npm packages provide a fetch-based API client and shared TypeScript contracts."
     >
       <div className="space-y-10 text-sm leading-relaxed text-ink-muted">
         <section aria-labelledby="install-title">
@@ -36,6 +36,17 @@ export default function PackagesPage() {
               wrap
               label="Install the npm schemas"
               code={`npm install @kylosonic/opencontext-schemas@0.1.3`}
+            />
+          </div>
+          <p className="mt-4">
+            The thin TypeScript SDK uses the platform fetch implementation and
+            supports imports, uploads, SSE waiting, and exports.
+          </p>
+          <div className="mt-4">
+            <CodeBlock
+              wrap
+              label="Install the TypeScript SDK"
+              code={`npm install @kylosonic/opencontext-sdk@0.1.3`}
             />
           </div>
         </section>
@@ -106,6 +117,7 @@ opencontext doctor --offline --json`}
               ["opencontext evaluate", "Score a context result against ground truth."],
               ["opencontext doctor", "Check local runtime, hardware accelerator, and provider configuration."],
               ["opencontext plugins list", "Inspect configured or entry-point worker plugins."],
+              ["opencontext cloud submit", "Upload a local file or import a public URL with an OpenContext API key."],
             ].map(([command, purpose]) => (
               <div key={command} className="grid gap-1 py-3 sm:grid-cols-[12rem_minmax(0,1fr)] sm:gap-4">
                 <code className="text-xs text-ink">{command}</code>

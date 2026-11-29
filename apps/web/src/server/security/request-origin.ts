@@ -7,6 +7,13 @@ export function safeMutation(
   if (!["POST", "PUT", "PATCH", "DELETE"].includes(method.toUpperCase())) {
     return true;
   }
+  // High-entropy Bearer API keys are not ambient browser credentials, so a
+  // cross-site form cannot attach or reuse them. The route still validates
+  // the key and its scope before doing any work.
+  const authorization = headers.get("authorization")?.trim() ?? "";
+  if (/^Bearer\s+oc_live_[A-Za-z0-9_-]{32,256}$/i.test(authorization)) {
+    return true;
+  }
   const fetchSite = headers.get("sec-fetch-site")?.trim().toLowerCase();
   if (fetchSite === "cross-site" || fetchSite === "same-site") return false;
 

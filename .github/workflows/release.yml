@@ -80,6 +80,7 @@ jobs:
           registry-url: "https://registry.npmjs.org"
       - run: npm ci
       - run: npm run build --workspace @kylosonic/opencontext-schemas
+      - run: npm run build --workspace @kylosonic/opencontext-sdk
       - name: Verify npm OIDC credentials
         run: |
           node - <<'NODE'
@@ -108,6 +109,18 @@ jobs:
           fi
       - if: steps.published.outputs.exists != 'true'
         run: npm publish --workspace @kylosonic/opencontext-schemas --access public
+      - name: Check whether the SDK version is already published
+        id: sdk-published
+        shell: bash
+        run: |
+          version="$(node -p "require('./packages/sdk/package.json').version")"
+          if npm view "@kylosonic/opencontext-sdk@$version" version >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.sdk-published.outputs.exists != 'true'
+        run: npm publish --workspace @kylosonic/opencontext-sdk --access public
 
   container-images:
     name: Containers (${{ matrix.name }})
@@ -194,6 +207,7 @@ jobs:
             "" \
             "- **Python CLI / Worker (\`opencontext-video\`):** \`pip install opencontext-video==${version}\` ([PyPI](https://pypi.org/project/opencontext-video/${version}/))" \
             "- **TypeScript Schemas (\`@kylosonic/opencontext-schemas\`):** \`npm install @kylosonic/opencontext-schemas@${version}\` ([npm](https://www.npmjs.com/package/@kylosonic/opencontext-schemas/v/${version}))" \
+            "- **TypeScript SDK (\`@kylosonic/opencontext-sdk\`):** \`npm install @kylosonic/opencontext-sdk@${version}\` ([npm](https://www.npmjs.com/package/@kylosonic/opencontext-sdk/v/${version}))" \
             "- **GitHub Action:** \`uses: kylosonic/opencontext@${TAG}\`" \
             "- **Web Hosted Image:** \`ghcr.io/${OWNER}/opencontext-web:${version}\`" \
             "- **Worker Hosted Image:** \`ghcr.io/${OWNER}/opencontext-worker:${version}\`" \
@@ -254,7 +268,8 @@ jobs:
           npm_dir="$(mktemp -d)"
           for attempt in $(seq 1 18); do
             if npm install --prefix "$npm_dir" --no-audit --no-fund --prefer-online \
-              "@kylosonic/opencontext-schemas@${version}"; then
+              "@kylosonic/opencontext-schemas@${version}" \
+              "@kylosonic/opencontext-sdk@${version}"; then
               break
             fi
             if [[ "$attempt" == "18" ]]; then
@@ -269,7 +284,11 @@ jobs:
           if (!schemas.JobDetailSchema || !schemas.WorkerClaimRequestSchema) {
             throw new Error("published schemas are missing expected exports");
           }
-          console.log("published npm schemas import successfully");
+          const { OpenContextClient } = await import("@kylosonic/opencontext-sdk");
+          if (typeof OpenContextClient !== "function") {
+            throw new Error("published SDK is missing OpenContextClient");
+          }
+          console.log("published npm schemas and SDK import successfully");
           NODE
 
       - name: Verify GHCR images and GitHub Release

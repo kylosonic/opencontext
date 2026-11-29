@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { auth } from "@/auth";
+import { ApiKeysPanel } from "@/components/app/api-keys-panel";
 import { UsageDashboard } from "@/components/app/usage-dashboard";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
@@ -69,6 +70,10 @@ export default async function UsagePage() {
                 initialInvoiceMonth={new Date().toISOString().slice(0, 7)}
               />
             )}
+
+            <div className="mt-6">
+              <ApiKeysPanel />
+            </div>
 
             <div className="mt-10 flex items-center justify-between border-t border-line pt-4">
               <p className="text-xs text-ink-faint">

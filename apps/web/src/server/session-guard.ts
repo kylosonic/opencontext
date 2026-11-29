@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { z } from "zod";
+import type { ApiKeyScope } from "@kylosonic/opencontext-schemas";
 import { auth } from "@/auth";
 import {
   errorResponse,
@@ -11,15 +12,35 @@ import {
   consumeRateLimit,
   type RateLimitResult,
 } from "@/server/security/rate-limit";
+import {
+  authenticateApiKey,
+  hasApiKeyScope,
+  isApiKeyBearer,
+} from "@/server/security/api-keys";
 
 export type GuardedSession =
   | { kind: "DENIED"; response: Response }
-  | { kind: "OK"; userId: string; limit: RateLimitResult };
+  | {
+      kind: "OK";
+      userId: string;
+      limit: RateLimitResult;
+      authType: "SESSION" | "API_KEY";
+      apiKeyId?: string;
+      /** API-key workspace boundary; undefined for browser sessions. */
+      workspaceId?: string | null;
+      scopes?: ApiKeyScope[];
+    };
 
-/** Authenticate the browser session and enforce a user-scoped rate limit. */
-export async function requireSessionWithLimit(
+interface AuthRequirement {
+  namespace: string;
+  budget: { limit: number; windowMs: number };
+  subject: string;
+  requiredScope?: ApiKeyScope;
+}
+
+async function sessionWithLimit(
   namespace: string,
-  budget: { limit: number; windowMs: number },
+  budget: AuthRequirement["budget"],
   subject: string,
 ): Promise<GuardedSession> {
   const session = await auth();
@@ -40,7 +61,79 @@ export async function requireSessionWithLimit(
       response: rateLimitDeniedResponse(limit, subject),
     };
   }
-  return { kind: "OK", userId: session.user.id, limit };
+  return {
+    kind: "OK",
+    userId: session.user.id,
+    limit,
+    authType: "SESSION",
+  };
+}
+
+/** Authenticate the browser session and enforce a user-scoped rate limit. */
+export async function requireSessionWithLimit(
+  namespace: string,
+  budget: { limit: number; windowMs: number },
+  subject: string,
+): Promise<GuardedSession> {
+  return sessionWithLimit(namespace, budget, subject);
+}
+
+/**
+ * Authenticate either a browser session or a scoped API key. Cookie-auth
+ * callers retain the proxy's CSRF protection; Bearer API keys are not
+ * cookie-authenticated and are validated at this layer.
+ */
+export async function requireAuthWithLimit(
+  request: Request,
+  requirement: AuthRequirement,
+): Promise<GuardedSession> {
+  if (!isApiKeyBearer(request)) {
+    return sessionWithLimit(
+      requirement.namespace,
+      requirement.budget,
+      requirement.subject,
+    );
+  }
+
+  const principal = await authenticateApiKey(request);
+  if (!principal) {
+    return {
+      kind: "DENIED",
+      response: errorResponse("UNAUTHORIZED", "Valid API key required"),
+    };
+  }
+  if (
+    requirement.requiredScope &&
+    !hasApiKeyScope(principal, requirement.requiredScope)
+  ) {
+    return {
+      kind: "DENIED",
+      response: errorResponse(
+        "FORBIDDEN",
+        `API key is missing the ${requirement.requiredScope} scope`,
+      ),
+    };
+  }
+  const limit = await consumeRateLimit(
+    `${requirement.namespace}:api-key:${principal.apiKeyId}`,
+    requirement.budget.limit,
+    requirement.budget.windowMs,
+  );
+  if (!limit.allowed) {
+    return {
+      kind: "DENIED",
+      response: rateLimitDeniedResponse(limit, requirement.subject),
+    };
+  }
+  return {
+    kind: "OK",
+    userId: principal.userId,
+    limit,
+    authType: "API_KEY",
+    apiKeyId: principal.apiKeyId,
+    workspaceId: principal.workspaceId,
+    scopes: principal.scopes,
+  };
 }
 
 /** Read and validate a strict JSON body against a Zod schema. */

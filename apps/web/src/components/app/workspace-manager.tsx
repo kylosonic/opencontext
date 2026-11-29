@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { ApiKeysPanel } from "@/components/app/api-keys-panel";
 import { ConfirmDialog } from "@/components/app/confirm-dialog";
 import {
   WorkspaceRolesPanel,
@@ -971,6 +972,8 @@ export function WorkspaceManager({
           )}
 
           {isOwner && <WorkspaceScimPanel workspaceId={current.id} />}
+
+          {canManage && <ApiKeysPanel key={current.id} workspaceId={current.id} />}
         </>
       )}
 

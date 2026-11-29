@@ -1,7 +1,8 @@
 # Installable Packages
 
-The `0.1.3` versions of both packages are published. Install them directly from
-their public registries.
+The `0.1.3` package line includes the Python worker/CLI, npm schemas, and the
+new npm SDK. Install them directly from their public registries after the next
+release publishes the SDK.
 
 ## Python CLI
 
@@ -59,3 +60,19 @@ npm install @kylosonic/opencontext-schemas@0.1.3
 
 The tarball includes compiled ESM JavaScript, declarations, source maps, the
 README, and the MIT license.
+
+## npm SDK
+
+```bash
+npm install @kylosonic/opencontext-sdk@0.1.3
+```
+
+The fetch-based client supports URL imports, direct and multipart uploads, job
+waiting over SSE with polling fallback, and Markdown/JSON exports. Create a
+personal key at `/app/usage` or a workspace key from `/app/teams`, then set
+`OPENCONTEXT_API_KEY` in CI.
+
+```bash
+opencontext cloud submit video.mp4 \
+  --api-key "$OPENCONTEXT_API_KEY" --wait
+```

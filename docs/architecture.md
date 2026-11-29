@@ -9,6 +9,7 @@ application, shared TypeScript packages, and Python media worker.
 | --- | --- |
 | `packages/schemas` | Shared Zod schemas (`JobDetail`, `UPLOAD_LIMITS`, `ResultPayload`, stage payloads, error catalog) published as `@kylosonic/opencontext-schemas`. |
 | `packages/config` | Environment parsing, storage selection, and auth safety rules (`@opencontext/config`). |
+| `packages/sdk` | Thin fetch-based TypeScript API client with scoped job, upload, wait, and export helpers (`@kylosonic/opencontext-sdk`). |
 | `apps/web/src/lib` | Isomorphic web utilities, including canonical MIME, extension, and size-limit tables (`media-formats.ts`). |
 | `apps/web/src/app` | Next.js App Router pages and HTTP API route handlers (`api/uploads`, `api/imports`, `api/jobs`, `api/workspaces`, `api/invites`, `api/scim/v2`, `api/usage`, `api/worker`, `share/[token]`). |
 | `apps/web/src/components/app` | Interactive app shells: upload form (`new-job-form.tsx`, `upload-transfer.ts` with >5 MiB resumable chunks), jobs list filters (`jobs-list.tsx`), job detail (`job-detail.tsx`, `use-job-live-updates.ts`, `job-share-controls.tsx`), workspace governance/invites/roles/SCIM (`workspace-manager.tsx`, `workspace-roles-panel.tsx`, `workspace-scim-panel.tsx`, `accept-invite-card.tsx`), usage dashboard (`usage-dashboard.tsx`), URL import. |
@@ -20,7 +21,7 @@ application, shared TypeScript packages, and Python media worker.
 | `apps/web/src/server/queue` | Database-leased job queue claim, completion, failure classification, lease renewal, and retention sweeps. |
 | `apps/web/src/server/workspaces` | Team workspaces, built-in & custom RBAC (`roles.ts`), governance, hashed email invitations (`invites.ts`), SCIM 2.0 tokens & helpers (`scim.ts`), and shared job access checks. |
 | `apps/web/src/server/billing` | Usage ledger recording (`UsageRecord`), reconciliation and aggregation helpers, deterministic monthly JSON/CSV draft invoice exports, and optional Stripe subscription Checkout, Billing Portal, and signed webhook synchronization. |
-| `apps/web/src/server/security` | Rate limiting (`rate-limit.ts`), CSRF origin guards, and request IP/header extraction. |
+| `apps/web/src/server/security` | Rate limiting, CSRF origin guards, request IP/header extraction, and hashed scoped API-key authentication. |
 | `apps/web/src/server/storage` | Pluggable local-disk and S3 object storage backends. |
 | `workers/processor/src/oc_worker` | Python worker, standalone `opencontext` CLI, MCP server, and evaluation harness. |
 | `workers/processor/src/oc_worker/providers` | Pluggable transcription, vision, OCR, and text providers plus shared HTTP status/retry/session handling. |

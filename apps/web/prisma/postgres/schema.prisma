@@ -106,6 +106,7 @@ model User {
   createdShares  JobShare[]
   usageRecords   UsageRecord[]
   billingAccount BillingAccount?
+  apiKeys        ApiKey[]
 }
 
 model Account {
@@ -270,8 +271,29 @@ model Workspace {
   uploads        UploadIntent[]
   usageRecords   UsageRecord[]
   billingAccount BillingAccount?
+  apiKeys        ApiKey[]
 
   @@index([createdAt])
+}
+
+model ApiKey {
+  id          String     @id @default(cuid())
+  userId      String
+  user        User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspaceId String?
+  workspace   Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name        String
+  prefix      String
+  tokenHash   String     @unique
+  scopes      Json
+  expiresAt   DateTime?
+  lastUsedAt  DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime   @default(now())
+
+  @@index([userId, revokedAt])
+  @@index([workspaceId, revokedAt])
+  @@index([expiresAt])
 }
 
 model WorkspaceCustomRole {
