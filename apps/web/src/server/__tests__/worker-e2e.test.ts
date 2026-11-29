@@ -205,7 +205,7 @@ function createWorkerServer() {
     } catch (error) {
       console.error("worker e2e server error", error);
       respond(res, 500, {
-        error: { code: "INTERNAL", message: error instanceof Error ? error.message : String(error) },
+        error: { code: "INTERNAL", message: "mock server failure" },
       });
     }
   });

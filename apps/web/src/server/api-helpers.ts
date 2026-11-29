@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { isStrongSecret, workerApiToken } from "@opencontext/config";
 import { ERROR_STATUS, type ErrorCode } from "@kylosonic/opencontext-schemas";
@@ -11,6 +11,8 @@ import {
 
 /** Worker id header carried by every job-scoped worker request. */
 export const WORKER_ID_HEADER = "x-worker-id";
+
+const TOKEN_COMPARE_KEY = randomBytes(32);
 
 /**
  * Error envelope: `{"error": {"code", "message", "stage?"}}` (blueprint
@@ -59,8 +61,10 @@ export function verifyOpsToken(request: Request): boolean {
 function safeEqual(candidate: string, expected: string): boolean {
   // Fixed-width digests avoid leaking the configured token length through
   // timingSafeEqual's required equal-buffer-length check.
-  const a = createHash("sha256").update(candidate.trim(), "utf8").digest();
-  const b = createHash("sha256").update(expected, "utf8").digest();
+  const a = createHmac("sha256", TOKEN_COMPARE_KEY)
+    .update(candidate.trim(), "utf8")
+    .digest();
+  const b = createHmac("sha256", TOKEN_COMPARE_KEY).update(expected, "utf8").digest();
   return timingSafeEqual(a, b);
 }
 

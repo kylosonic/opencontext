@@ -274,9 +274,18 @@ export function authOidc(env: EnvRecord = process.env): OidcAuthConfig | undefin
   return {
     clientId: clientId!,
     clientSecret: clientSecret!,
-    issuer: issuer!.replace(/\/+$/, ""),
+    issuer: stripTrailingSlashes(issuer!),
     name,
   };
+}
+
+/** Remove URL-path trailing slashes without a regex that can backtrack. */
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return value.slice(0, end);
 }
 
 /** True when generic OIDC SSO is fully configured. */

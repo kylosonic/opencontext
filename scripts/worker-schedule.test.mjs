@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import yaml from "js-yaml";
+import { load as loadYaml } from "js-yaml";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -35,7 +35,7 @@ test("GitHub worker relay stays free and continuously staffed on schedule", asyn
 });
 
 test("Render worker blueprint keeps the persistent drain contract", async () => {
-  const blueprint = yaml.load(
+  const blueprint = loadYaml(
     await readFile(path.join(root, "render.yaml"), "utf8"),
   );
   assert.ok(blueprint && typeof blueprint === "object");

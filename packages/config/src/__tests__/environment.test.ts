@@ -129,4 +129,22 @@ describe("authentication safety", () => {
       }),
     ).toBe(true);
   });
+
+  it("normalizes long OIDC issuer slash suffixes without regex backtracking", () => {
+    const slashSuffix = "/".repeat(100_000);
+    const issuer = authOidc({
+      AUTH_OIDC_ID: "id",
+      AUTH_OIDC_SECRET: "sec",
+      AUTH_OIDC_ISSUER: `https://idp.example.com/oauth2/default${slashSuffix}`,
+    });
+
+    expect(issuer?.issuer).toBe("https://idp.example.com/oauth2/default");
+    expect(
+      authOidc({
+        AUTH_OIDC_ID: "id",
+        AUTH_OIDC_SECRET: "sec",
+        AUTH_OIDC_ISSUER: "https://idp.example.com///",
+      })?.issuer,
+    ).toBe("https://idp.example.com");
+  });
 });

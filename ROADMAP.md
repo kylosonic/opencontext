@@ -17,9 +17,10 @@ This roadmap lists work that is not complete. It is not a release promise.
   publish the per-item result.
 - Commission an independent penetration test using the checked-in scope and
   retest checklist.
-- Decide the billing provider, currency, tax, refund, and customer mapping;
-  activate metered invoice collection on top of the existing usage ledger and
-  `/app/usage` dashboard.
+- Finalize production commercial policy — currency presentation, tax, refunds,
+  dunning, and invoice finalization — before enabling Stripe live mode. Stripe
+  test-mode Checkout, Billing Portal, subscription synchronization, and
+  idempotent usage invoice items are already implemented and verified.
 
 ## Later
 
