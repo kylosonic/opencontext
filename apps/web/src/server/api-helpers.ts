@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { isStrongSecret, workerApiToken } from "@opencontext/config";
 import { ERROR_STATUS, type ErrorCode } from "@kylosonic/opencontext-schemas";
@@ -12,7 +12,7 @@ import {
 /** Worker id header carried by every job-scoped worker request. */
 export const WORKER_ID_HEADER = "x-worker-id";
 
-const TOKEN_COMPARE_KEY = randomBytes(32);
+const TOKEN_COMPARE_BYTES = 4_096;
 
 /**
  * Error envelope: `{"error": {"code", "message", "stage?"}}` (blueprint
@@ -59,12 +59,21 @@ export function verifyOpsToken(request: Request): boolean {
 }
 
 function safeEqual(candidate: string, expected: string): boolean {
-  // Fixed-width digests avoid leaking the configured token length through
-  // timingSafeEqual's required equal-buffer-length check.
-  const a = createHmac("sha256", TOKEN_COMPARE_KEY)
-    .update(candidate.trim(), "utf8")
-    .digest();
-  const b = createHmac("sha256", TOKEN_COMPARE_KEY).update(expected, "utf8").digest();
+  // Bearer tokens are credentials, not passwords: compare their UTF-8 bytes
+  // directly. Zero-padding both inputs to a fixed width keeps the comparison
+  // constant-time without an unnecessary password-hashing construction.
+  const candidateBytes = Buffer.from(candidate.trim(), "utf8");
+  const expectedBytes = Buffer.from(expected, "utf8");
+  if (
+    candidateBytes.length > TOKEN_COMPARE_BYTES ||
+    expectedBytes.length > TOKEN_COMPARE_BYTES
+  ) {
+    return false;
+  }
+  const a = Buffer.alloc(TOKEN_COMPARE_BYTES);
+  const b = Buffer.alloc(TOKEN_COMPARE_BYTES);
+  candidateBytes.copy(a);
+  expectedBytes.copy(b);
   return timingSafeEqual(a, b);
 }
 
