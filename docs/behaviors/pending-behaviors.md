@@ -24,6 +24,7 @@ These previously deferred capabilities are now implemented (`apps/web/src/app/do
 - **Signed outbound job webhooks** — Workspace-managed HMAC-SHA256 endpoints receive completion, partial, and failure metadata, with SSRF-pinned delivery, encrypted signing secrets, idempotency, five-attempt retry, and delivery history.
 - **Browser screen recording** — Tab/window/display capture with optional microphone mixing, pause/resume, bounded recording size and duration, preview/discard, and direct handoff to resumable WebM/MP4 uploads.
 - **Workspace evidence search** — Tenant-scoped search across transcript, OCR, visual descriptions, visible frame text, and job names with snippets, source filters, pagination, and timestamp deep links.
+- **Issue-tracker connectors** — Workspace-encrypted GitHub and Linear credentials, prefilled or direct GitHub issues, GitHub pull-request comments, and direct Linear issue creation from evidence-linked briefs.
 
 ## Still unimplemented
 

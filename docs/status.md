@@ -147,6 +147,10 @@ about the current Vercel deployment or future releases.
   visual scene/description fields, and visible frame text. Tenant filters are
   applied before every source query; pagination and timestamp deep links have
   focused tests.
+- Workspace GitHub and Linear connectors support encrypted API tokens, GitHub
+  issue creation/prefill/PR comments, and Linear issue creation through mocked
+  provider tests. Tokens remain server-side and are never included in API
+  responses or errors.
 - A held-out workflow downloaded 32 far-field AMI conversational clips and 16
   Screen2Words screenshots. A local Faster Whisper `tiny.en` pass measured
   61.83% WER and 43.81% CER; the 16 real screenshots completed fixture-provider

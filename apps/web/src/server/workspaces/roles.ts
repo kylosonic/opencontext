@@ -15,6 +15,7 @@ export const WORKSPACE_PERMISSIONS = [
   "usage:view",
   "apikeys:manage",
   "webhooks:manage",
+  "connectors:manage",
 ] as const;
 
 export type WorkspacePermission = (typeof WORKSPACE_PERMISSIONS)[number];

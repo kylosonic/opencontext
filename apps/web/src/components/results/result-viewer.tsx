@@ -35,6 +35,7 @@ export function ResultViewer({
   onSeek,
   sourceSlot,
   selectedTimestamp = null,
+  connectorSlot,
 }: ResultViewerProps) {
   // results.md B1: Agent Context is the default-selected tab.
   const [tab, setTab] = useState("context");
@@ -95,6 +96,7 @@ export function ResultViewer({
             json={effectiveJson}
           />
         )}
+        {!readOnly && connectorSlot}
         {demo && (
           <Badge tone="accent" mono className="ml-auto">
             Demo Analysis

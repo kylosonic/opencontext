@@ -155,4 +155,6 @@ export interface ResultViewerProps {
   sourceSlot?: ReactNode;
   /** Currently selected timestamp, echoed in the placeholder (demo wiring). */
   selectedTimestamp?: number | null;
+  /** Optional connector-export control rendered beside download actions. */
+  connectorSlot?: ReactNode;
 }

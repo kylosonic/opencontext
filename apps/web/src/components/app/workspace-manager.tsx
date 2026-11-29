@@ -9,6 +9,7 @@ import {
 } from "@/components/app/workspace-roles-panel";
 import { WorkspaceScimPanel } from "@/components/app/workspace-scim-panel";
 import { WorkspaceWebhooksPanel } from "@/components/app/workspace-webhooks-panel";
+import { WorkspaceConnectorsPanel } from "@/components/app/workspace-connectors-panel";
 import { CopyButton } from "@/components/results/copy-button";
 import { formatDate } from "@/components/results/format";
 import { Badge } from "@/components/ui/badge";
@@ -977,6 +978,12 @@ export function WorkspaceManager({
           {canManage && <ApiKeysPanel key={current.id} workspaceId={current.id} />}
           {canManage && (
             <WorkspaceWebhooksPanel key={`webhooks-${current.id}`} workspaceId={current.id} />
+          )}
+          {canManage && (
+            <WorkspaceConnectorsPanel
+              key={`connectors-${current.id}`}
+              workspaceId={current.id}
+            />
           )}
         </>
       )}

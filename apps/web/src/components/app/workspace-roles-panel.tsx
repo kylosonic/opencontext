@@ -18,6 +18,7 @@ const PERMISSION_OPTIONS = [
   { id: "usage:view", label: "View usage dashboard" },
   { id: "apikeys:manage", label: "Manage team API keys" },
   { id: "webhooks:manage", label: "Manage outbound webhooks" },
+  { id: "connectors:manage", label: "Manage issue tracker connectors" },
 ] as const;
 
 export type CustomRolePermissionId = (typeof PERMISSION_OPTIONS)[number]["id"];
