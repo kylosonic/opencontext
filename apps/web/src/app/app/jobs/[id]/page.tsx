@@ -31,10 +31,19 @@ export const dynamic = "force-dynamic";
  */
 export default async function JobPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ t?: string | string[] }>;
 }) {
   const { id } = await params;
+  const query = await searchParams;
+  const rawTimestamp = Array.isArray(query.t) ? query.t[0] : query.t;
+  const parsedTimestamp = rawTimestamp === undefined ? NaN : Number(rawTimestamp);
+  const initialTimestampSec =
+    Number.isFinite(parsedTimestamp) && parsedTimestamp >= 0
+      ? Math.min(parsedTimestamp, 86_400)
+      : null;
   const session = await auth();
   if (!session?.user?.id) {
     redirect(
@@ -104,6 +113,7 @@ export default async function JobPage({
         sourceUrl={sourceUrl}
         sourceUnavailableNote={sourceUnavailableNote}
         canManage={result.canManage}
+        initialTimestampSec={initialTimestampSec}
       />
     </JobPageShell>
   );

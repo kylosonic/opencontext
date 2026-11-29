@@ -143,6 +143,10 @@ about the current Vercel deployment or future releases.
   microphone mixing, pause/resume, a 10-minute/500 MB client safety cap,
   WebM/MP4 MIME fallback, preview/discard, and direct handoff to the resumable
   upload path.
+- Evidence search covers job display names, transcript text, OCR observations,
+  visual scene/description fields, and visible frame text. Tenant filters are
+  applied before every source query; pagination and timestamp deep links have
+  focused tests.
 - A held-out workflow downloaded 32 far-field AMI conversational clips and 16
   Screen2Words screenshots. A local Faster Whisper `tiny.en` pass measured
   61.83% WER and 43.81% CER; the 16 real screenshots completed fixture-provider

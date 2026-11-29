@@ -2,6 +2,7 @@
 
 import {
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -69,6 +70,8 @@ export interface JobDetailClientProps {
   sourceUnavailableNote?: string | null;
   /** Whether the caller can delete, retry, share, and review this job. */
   canManage?: boolean;
+  /** Timestamp from an evidence-search deep link. */
+  initialTimestampSec?: number | null;
 }
 
 export function JobDetailClient({
@@ -77,6 +80,7 @@ export function JobDetailClient({
   sourceUrl,
   sourceUnavailableNote = null,
   canManage,
+  initialTimestampSec = null,
 }: JobDetailClientProps) {
   const router = useRouter();
   const mediaRef = useRef<HTMLVideoElement & HTMLAudioElement | null>(null);
@@ -101,8 +105,11 @@ export function JobDetailClient({
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [sourceBroken, setSourceBroken] = useState(false);
-  const [selectedTimestamp, setSelectedTimestamp] = useState<number | null>(null);
+  const [selectedTimestamp, setSelectedTimestamp] = useState<number | null>(
+    initialTimestampSec,
+  );
   const [selectedAssetIndex, setSelectedAssetIndex] = useState(0);
+  const initialSeekAppliedRef = useRef(false);
 
   const renderMode = useMemo(() => {
     if (signedOut) return "signed-out" as const;
@@ -151,6 +158,30 @@ export function JobDetailClient({
     media.currentTime = timestampSec;
     void media.play().catch(() => undefined);
   }, [sourceKind]);
+
+  const applyInitialSeek = useCallback(() => {
+    if (
+      initialTimestampSec === null ||
+      initialSeekAppliedRef.current ||
+      (sourceKind !== "video" && sourceKind !== "audio")
+    ) {
+      return;
+    }
+    const media = mediaRef.current;
+    if (!media || media.readyState < 1) return;
+    initialSeekAppliedRef.current = true;
+    try {
+      media.currentTime = initialTimestampSec;
+      media.scrollIntoView({ behavior: "smooth", block: "center" });
+      void media.play().catch(() => undefined);
+    } catch {
+      initialSeekAppliedRef.current = false;
+    }
+  }, [initialTimestampSec, sourceKind]);
+
+  useEffect(() => {
+    applyInitialSeek();
+  }, [applyInitialSeek, sourceUrl, sourceVisible]);
 
   const elapsedNow = useMemo(() => {
     if (!active) return elapsedSeconds(job);
@@ -244,6 +275,7 @@ export function JobDetailClient({
           preload="metadata"
           className="w-full bg-panel p-4"
           aria-label="Source audio"
+          onLoadedMetadata={applyInitialSeek}
           onError={() => setSourceBroken(true)}
         />
       ) : (
@@ -254,6 +286,7 @@ export function JobDetailClient({
           preload="metadata"
           className="aspect-video w-full bg-black"
           aria-label="Source video"
+          onLoadedMetadata={applyInitialSeek}
           onError={() => setSourceBroken(true)}
         />
       )

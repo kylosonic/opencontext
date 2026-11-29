@@ -125,6 +125,9 @@ opencontext analyze .artifacts/opencontext-fixture.mp4 --offline \
   and resume controls, a 10-minute/500 MB safety cap, WebM/MP4 fallback, preview,
   deterministic media-track cleanup, and direct handoff to resumable uploads.
 - Live server-sent job updates with an automatic three-second polling fallback.
+- Cross-job evidence search across job names, transcript segments, OCR text,
+  visual scene descriptions, and visible frame text, scoped to personal jobs or
+  current team memberships with paginated timestamp deep links.
 - Personal and workspace-scoped developer API keys with five explicit
   capabilities, hashed storage, immediate revocation, and one-time token
   display. The fetch-based TypeScript SDK and Python SDK cover imports,
