@@ -4,6 +4,14 @@ import { OpenContextClient, OpenContextError } from "../client.js";
 const key = `oc_live_${"a".repeat(43)}`;
 
 describe("OpenContextClient", () => {
+  it("normalizes long base URL slash suffixes without regex backtracking", () => {
+    const client = new OpenContextClient({
+      baseUrl: `https://app.test${"/".repeat(100_000)}`,
+      apiKey: key,
+    });
+    expect(client.baseUrl).toBe("https://app.test");
+  });
+
   it("sends bearer auth for URL imports and returns the job id", async () => {
     const fetchMock = vi.fn(async () =>
       new Response(JSON.stringify({ id: "job-1" }), {

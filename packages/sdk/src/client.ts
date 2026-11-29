@@ -71,6 +71,12 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
+  return value.slice(0, end);
+}
+
 /** Thin, zero-HTTP-dependency client backed by the platform fetch implementation. */
 export class OpenContextClient {
   readonly baseUrl: string;
@@ -81,7 +87,7 @@ export class OpenContextClient {
   private readonly multipartThresholdBytes: number;
 
   constructor(options: OpenContextClientOptions) {
-    const baseUrl = options.baseUrl.trim().replace(/\/+$/, "");
+    const baseUrl = stripTrailingSlashes(options.baseUrl.trim());
     if (!/^https?:\/\//i.test(baseUrl)) {
       throw new Error("OpenContext baseUrl must be an HTTP(S) URL");
     }
