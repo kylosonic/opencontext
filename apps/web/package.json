@@ -29,7 +29,7 @@
     "@prisma/adapter-better-sqlite3": "^7.10.1",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
-    "@vercel/oidc-aws-credentials-provider": "^3.3.19",
+    "@vercel/oidc-aws-credentials-provider": "^3.3.22",
     "dotenv": "^18.0.10",
     "next": "^16.4.5",
     "next-auth": "^5.0.0-beta.30",
@@ -44,14 +44,14 @@
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.8",
     "@types/node": "^26.6.11",
-    "@types/react": "^19.2.18",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.2.5",
     "eslint": "^10.15.0",
     "eslint-config-next": "^16.4.5",
     "jsdom": "^31.0.0",
-    "lucide-react": "^1.78.0",
+    "lucide-react": "^1.81.0",
     "tailwindcss": "^4.3.3",
     "typescript": "^5.9.3",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.2"
   }
 }
