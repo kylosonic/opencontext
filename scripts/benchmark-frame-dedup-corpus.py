@@ -21,9 +21,9 @@ from PIL import __version__ as pillow_version
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "workers" / "processor" / "src"))
 
-from oc_worker.config import resolve_ffmpeg_path  # noqa: E402
-from oc_worker.ffmpeg import extract_frames  # noqa: E402
-from oc_worker.frame_dedup import (  # noqa: E402
+from oc_worker.config import resolve_ffmpeg_path
+from oc_worker.ffmpeg import extract_frames
+from oc_worker.frame_dedup import (
     deduplicate_similar_frames,
     fingerprint_frame,
     pixel_rms,
@@ -285,8 +285,10 @@ def run(corpus: Path, out: Path) -> dict[str, Any]:
                 "ocrClaim": "not measured; retained-state coverage is the evidence gate",
             },
             "limits": [
-                "The source is a curated sequence of 16 real screenshots, "
-                "not a timed screen recording.",
+                (
+                    "The source is a curated sequence of 16 real screenshots, "
+                    "not a timed screen recording."
+                ),
                 "State coverage checks visual-state removal, not OCR or hosted-model quality.",
                 "Counts assume one vision and one OCR request per retained frame.",
                 "Wall-clock values are one local run and are not provider latency measurements.",

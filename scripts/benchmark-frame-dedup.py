@@ -20,9 +20,9 @@ from PIL import __version__ as pillow_version
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "workers" / "processor" / "src"))
 
-from oc_worker.config import resolve_ffmpeg_path  # noqa: E402
-from oc_worker.ffmpeg import extract_frames  # noqa: E402
-from oc_worker.frame_dedup import (  # noqa: E402
+from oc_worker.config import resolve_ffmpeg_path
+from oc_worker.ffmpeg import extract_frames
+from oc_worker.frame_dedup import (
     deduplicate_similar_frames,
     fingerprint_frame,
     pixel_rms,
