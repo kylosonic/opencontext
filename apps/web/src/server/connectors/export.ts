@@ -4,6 +4,7 @@ import type {
   JobDetail,
 } from "@kylosonic/opencontext-schemas";
 import { getJob } from "@/server/jobs";
+import { canAccessWorkspace, hasWorkspacePermission } from "@/server/workspaces";
 import { buildConnectorBrief, connectorBriefTitle } from "./brief";
 import {
   workspaceConnectorWithSecret,
@@ -37,6 +38,16 @@ async function accessibleTerminalJob(
     return "NOT_READY";
   }
   if (!access.job.workspaceId) return "NOT_CONFIGURED";
+  if (
+    !(await canAccessWorkspace(access.job.workspaceId, userId)) ||
+    !(await hasWorkspacePermission(
+      access.job.workspaceId,
+      userId,
+      "connectors:export",
+    ))
+  ) {
+    return "FORBIDDEN";
+  }
   return access.job;
 }
 

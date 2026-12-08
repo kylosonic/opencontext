@@ -1,5 +1,6 @@
-import { createHmac } from "node:crypto";
+import { createCipheriv, createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { authSecret } from "@opencontext/config";
 
 const { authMock } = vi.hoisted(() => ({ authMock: { auth: vi.fn() } }));
 vi.mock("@/auth", () => ({ auth: authMock.auth }));
@@ -86,6 +87,52 @@ describe("webhook secret encryption", () => {
     const last = encrypted.at(-1);
     const tampered = `${encrypted.slice(0, -1)}${last === "A" ? "B" : "A"}`;
     expect(() => decryptWebhookSecret(tampered)).toThrow();
+  });
+
+  it("decrypts with an ordered key ring after DATA_ENCRYPTION_KEY rotation", () => {
+    const oldKey = "old-data-encryption-key-32-characters-minimum";
+    const newKey = "new-data-encryption-key-32-characters-minimum";
+    const previous = process.env.DATA_ENCRYPTION_KEY;
+    const previousRing = process.env.DATA_ENCRYPTION_KEY_PREVIOUS;
+    try {
+      vi.stubEnv("DATA_ENCRYPTION_KEY", oldKey);
+      delete process.env.DATA_ENCRYPTION_KEY_PREVIOUS;
+      const encrypted = encryptWebhookSecret("rotated-secret");
+      expect(encrypted).toMatch(/^v2\.[a-f0-9]{16}\./);
+
+      vi.stubEnv("DATA_ENCRYPTION_KEY", newKey);
+      vi.stubEnv("DATA_ENCRYPTION_KEY_PREVIOUS", oldKey);
+      expect(decryptWebhookSecret(encrypted)).toBe("rotated-secret");
+    } finally {
+      if (previous === undefined) delete process.env.DATA_ENCRYPTION_KEY;
+      else process.env.DATA_ENCRYPTION_KEY = previous;
+      if (previousRing === undefined) delete process.env.DATA_ENCRYPTION_KEY_PREVIOUS;
+      else process.env.DATA_ENCRYPTION_KEY_PREVIOUS = previousRing;
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("continues to decrypt legacy v1 AUTH_SECRET ciphertext", () => {
+    const raw = "legacy-webhook-secret";
+    const iv = randomBytes(12);
+    const key = Buffer.from(
+      hkdfSync(
+        "sha256",
+        Buffer.from(authSecret()),
+        Buffer.from("opencontext-webhook-secret-salt-v1"),
+        Buffer.from("opencontext-webhook-endpoint-key-v1"),
+        32,
+      ),
+    );
+    const cipher = createCipheriv("aes-256-gcm", key, iv);
+    const ciphertext = Buffer.concat([cipher.update(raw, "utf8"), cipher.final()]);
+    const legacy = [
+      "v1",
+      iv.toString("base64url"),
+      cipher.getAuthTag().toString("base64url"),
+      ciphertext.toString("base64url"),
+    ].join(".");
+    expect(decryptWebhookSecret(legacy)).toBe(raw);
   });
 
   it("never stores plaintext signing secrets in the database", async () => {

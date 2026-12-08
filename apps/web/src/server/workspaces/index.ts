@@ -1,8 +1,11 @@
 import type { WorkspaceRole } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import {
+  grantedPermissionsForAssignment,
   hasWorkspacePermission,
   validateWorkspaceCustomRoleId,
+  workspacePermissions,
+  WORKSPACE_PERMISSIONS,
   type WorkspacePermission,
 } from "./roles";
 
@@ -29,6 +32,20 @@ function normalizeWorkspaceName(name: string): string | null {
   const normalized = name.trim().replace(/\s+/g, " ");
   if (!normalized || normalized.length > WORKSPACE_NAME_MAX) return null;
   return normalized;
+}
+
+function hasFullAdminPermissions(permissions: Set<WorkspacePermission>): boolean {
+  return WORKSPACE_PERMISSIONS.every((permission) => permissions.has(permission));
+}
+
+function isPermissionSubset(
+  granted: Set<WorkspacePermission>,
+  actor: Set<WorkspacePermission>,
+): boolean {
+  for (const permission of granted) {
+    if (!actor.has(permission)) return false;
+  }
+  return true;
 }
 
 export async function listWorkspaces(userId: string): Promise<WorkspaceSummary[]> {
@@ -186,6 +203,21 @@ export async function addWorkspaceMember(
   if (!user) return { kind: "USER_NOT_FOUND" as const };
   if (await workspaceRole(workspaceId, user.id))
     return { kind: "ALREADY_MEMBER" as const };
+  if (actorRole !== "OWNER") {
+    if (actorId === user.id) return { kind: "FORBIDDEN" as const };
+    const actorPermissions = await workspacePermissions(workspaceId, actorId);
+    if (role === "ADMIN" && !hasFullAdminPermissions(actorPermissions)) {
+      return { kind: "FORBIDDEN" as const };
+    }
+    const granted = await grantedPermissionsForAssignment(
+      workspaceId,
+      role,
+      customRoleId,
+    );
+    if (!granted || !isPermissionSubset(granted, actorPermissions)) {
+      return { kind: "FORBIDDEN" as const };
+    }
+  }
   await prisma.workspaceMember.create({
     data: {
       workspaceId,
@@ -220,7 +252,9 @@ export async function updateWorkspaceMemberRole(
   if (!targetRole) return { kind: "NOT_FOUND" };
   if (
     actorRole !== "OWNER" &&
-    (targetRole === "OWNER" || targetRole === "ADMIN" || nextRole === "OWNER")
+    (nextRole === "OWNER" ||
+      targetRole === "OWNER" ||
+      (targetRole === "ADMIN" && actorId !== targetUserId))
   ) {
     return { kind: "FORBIDDEN" };
   }
@@ -229,6 +263,25 @@ export async function updateWorkspaceMemberRole(
     (await validateWorkspaceCustomRoleId(workspaceId, customRoleId)) === "INVALID"
   ) {
     return { kind: "INVALID_CUSTOM_ROLE" };
+  }
+  if (actorRole !== "OWNER") {
+    const actorPermissions = await workspacePermissions(workspaceId, actorId);
+    if (
+      nextRole === "OWNER" ||
+      (nextRole === "ADMIN" && actorId !== targetUserId)
+    ) {
+      if (!hasFullAdminPermissions(actorPermissions)) {
+        return { kind: "FORBIDDEN" };
+      }
+    }
+    const granted = await grantedPermissionsForAssignment(
+      workspaceId,
+      nextRole,
+      customRoleId,
+    );
+    if (!granted || !isPermissionSubset(granted, actorPermissions)) {
+      return { kind: "FORBIDDEN" };
+    }
   }
 
   return prisma.$transaction(async (tx) => {
@@ -320,9 +373,18 @@ export async function canManageJob(
   userId: string,
   permission: WorkspacePermission = "jobs:edit",
 ): Promise<boolean> {
-  if (job.userId === userId) return true;
-  if (!job.workspaceId) return false;
-  return hasWorkspacePermission(job.workspaceId, userId, permission);
+  if (!job.workspaceId) return job.userId === userId;
+  const permissions = await workspacePermissions(job.workspaceId, userId);
+  if (permissions.size === 0) return false;
+  if (permissions.has(permission)) return true;
+  // A team creator who remains an active contributor can continue editing
+  // their own job after losing an explicit edit grant, but never after being
+  // removed, downgraded to VIEWER, or deprovisioned by SCIM.
+  return (
+    job.userId === userId &&
+    permission === "jobs:edit" &&
+    permissions.has("jobs:create")
+  );
 }
 
 export * from "./invites";

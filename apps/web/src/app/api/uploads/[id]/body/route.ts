@@ -7,7 +7,7 @@ import {
   RATE_LIMITS,
 } from "@/server/security/rate-limit";
 import {
-  errorWithLimit,
+  assertWorkspaceScope,
   requireAuthWithLimit,
 } from "@/server/session-guard";
 
@@ -52,16 +52,12 @@ export async function PUT(request: Request, context: RouteContext): Promise<Resp
         "This upload is already being completed",
       );
     }
-    if (
-      authState.authType === "API_KEY" &&
-      lookup.intent.workspaceId !== authState.workspaceId
-    ) {
-      return errorWithLimit(
-        "FORBIDDEN",
-        "API key cannot upload to this destination",
-        authState.limit,
-      );
-    }
+    const scopeDenied = assertWorkspaceScope(
+      authState,
+      lookup.intent.workspaceId,
+      "API key cannot upload to this destination",
+    );
+    if (scopeDenied) return scopeDenied;
     if (!request.body) {
       return errorResponse("VALIDATION_ERROR", "Upload body is empty");
     }

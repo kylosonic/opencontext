@@ -16,6 +16,7 @@ import {
   authenticateApiKey,
   hasApiKeyScope,
   isApiKeyBearer,
+  apiKeyWorkspaceAllows,
 } from "@/server/security/api-keys";
 
 export type GuardedSession =
@@ -177,6 +178,33 @@ export function jsonWithLimit(
 
 export function noContentWithLimit(limit: RateLimitResult): Response {
   return applyRateLimitHeaders(new NextResponse(null, { status: 204 }), limit);
+}
+
+/** Return a denial when an API key is scoped to a different tenant. */
+export function assertWorkspaceScope(
+  authState: Extract<GuardedSession, { kind: "OK" }>,
+  workspaceId: string | null,
+  message: string,
+): Response | null {
+  if (
+    authState.authType !== "API_KEY" ||
+    apiKeyWorkspaceAllows(
+      { workspaceId: authState.workspaceId ?? null },
+      workspaceId,
+    )
+  ) {
+    return null;
+  }
+  return errorWithLimit("FORBIDDEN", message, authState.limit);
+}
+
+/** Job-specific alias kept explicit so every mutation has the same check. */
+export function assertJobWorkspaceScope(
+  authState: Extract<GuardedSession, { kind: "OK" }>,
+  job: { workspaceId?: string | null },
+  message = "API key cannot access this job",
+): Response | null {
+  return assertWorkspaceScope(authState, job.workspaceId ?? null, message);
 }
 
 export function errorWithLimit(

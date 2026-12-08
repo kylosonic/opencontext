@@ -5,7 +5,7 @@ import { RATE_LIMITS } from "@/server/security/rate-limit";
 import {
   errorWithLimit,
   jsonWithLimit,
-  requireSessionWithLimit,
+  requireAuthWithLimit,
 } from "@/server/session-guard";
 
 export const runtime = "nodejs";
@@ -18,11 +18,12 @@ function param(url: URL, name: string): string | undefined {
 /** GET /api/search — search accessible job evidence and display names. */
 export async function GET(request: Request): Promise<Response> {
   return withErrorHandling(async () => {
-    const authState = await requireSessionWithLimit(
-      "evidence-search",
-      RATE_LIMITS.evidenceSearch,
-      "Evidence search",
-    );
+    const authState = await requireAuthWithLimit(request, {
+      namespace: "evidence-search",
+      budget: RATE_LIMITS.evidenceSearch,
+      subject: "Evidence search",
+      requiredScope: "jobs:read",
+    });
     if (authState.kind !== "OK") return authState.response;
     const url = new URL(request.url);
     const parsed = SearchEvidenceQuerySchema.safeParse({
@@ -39,7 +40,25 @@ export async function GET(request: Request): Promise<Response> {
         authState.limit,
       );
     }
-    const result = await searchEvidence(authState.userId, parsed.data);
+    const apiKeyWorkspace =
+      authState.authType === "API_KEY"
+        ? (authState.workspaceId ?? "personal")
+        : undefined;
+    if (
+      apiKeyWorkspace &&
+      parsed.data.workspaceId !== undefined &&
+      parsed.data.workspaceId !== apiKeyWorkspace
+    ) {
+      return errorWithLimit(
+        "FORBIDDEN",
+        "API key cannot search that workspace",
+        authState.limit,
+      );
+    }
+    const result = await searchEvidence(authState.userId, {
+      ...parsed.data,
+      ...(apiKeyWorkspace ? { workspaceId: apiKeyWorkspace } : {}),
+    });
     if (result.kind === "INVALID_CURSOR") {
       return errorWithLimit("VALIDATION_ERROR", "Search cursor is invalid", authState.limit);
     }

@@ -392,6 +392,7 @@ model WorkspaceMember {
   userId       String
   user         User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
   role         WorkspaceRole        @default(MEMBER)
+  displayName  String?
   customRoleId String?
   customRole   WorkspaceCustomRole? @relation(fields: [customRoleId], references: [id], onDelete: SetNull)
   createdAt    DateTime             @default(now())

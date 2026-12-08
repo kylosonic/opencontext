@@ -1,8 +1,21 @@
+export function isApiKeyRoute(pathname: string): boolean {
+  return (
+    pathname === "/api/jobs" ||
+    pathname.startsWith("/api/jobs/") ||
+    pathname === "/api/uploads" ||
+    pathname.startsWith("/api/uploads/") ||
+    pathname === "/api/search" ||
+    pathname === "/api/imports/url" ||
+    pathname === "/api/usage"
+  );
+}
+
 /** Browser mutations must be same-origin; non-browser JSON clients are allowed. */
 export function safeMutation(
   method: string,
   headers: Headers,
   requestHost: string,
+  pathname?: string,
 ): boolean {
   if (!["POST", "PUT", "PATCH", "DELETE"].includes(method.toUpperCase())) {
     return true;
@@ -11,7 +24,11 @@ export function safeMutation(
   // cross-site form cannot attach or reuse them. The route still validates
   // the key and its scope before doing any work.
   const authorization = headers.get("authorization")?.trim() ?? "";
-  if (/^Bearer\s+oc_live_[A-Za-z0-9_-]{32,256}$/i.test(authorization)) {
+  if (
+    pathname &&
+    isApiKeyRoute(pathname) &&
+    /^Bearer\s+oc_live_[A-Za-z0-9_-]{32,256}$/i.test(authorization)
+  ) {
     return true;
   }
   const fetchSite = headers.get("sec-fetch-site")?.trim().toLowerCase();

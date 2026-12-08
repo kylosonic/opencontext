@@ -9,6 +9,7 @@ import {
 } from "@/server/security/rate-limit";
 import { completeUploadBatch } from "@/server/uploads";
 import {
+  assertWorkspaceScope,
   errorWithLimit,
   requireAuthWithLimit,
 } from "@/server/session-guard";
@@ -37,17 +38,12 @@ export async function POST(request: Request): Promise<Response> {
     if (!parsed.success) {
       return errorResponse("VALIDATION_ERROR", "Image-set upload data is invalid");
     }
-    if (
-      authState.authType === "API_KEY" &&
-      parsed.data.workspaceId !== undefined &&
-      parsed.data.workspaceId !== authState.workspaceId
-    ) {
-      return errorWithLimit(
-        "FORBIDDEN",
-        "API key cannot complete uploads for that team",
-        authState.limit,
-      );
-    }
+    const requestedScopeDenied = assertWorkspaceScope(
+      authState,
+      parsed.data.workspaceId ?? null,
+      "API key cannot complete uploads for that team",
+    );
+    if (requestedScopeDenied) return requestedScopeDenied;
     if (authState.authType === "API_KEY") {
       const intents = await prisma.uploadIntent.findMany({
         where: { id: { in: parsed.data.uploadIds }, userId: authState.userId },
@@ -60,16 +56,13 @@ export async function POST(request: Request): Promise<Response> {
           authState.limit,
         );
       }
-      if (
-        intents.some(
-          (intent) => intent.workspaceId !== authState.workspaceId,
-        )
-      ) {
-        return errorWithLimit(
-          "FORBIDDEN",
+      for (const intent of intents) {
+        const intentScopeDenied = assertWorkspaceScope(
+          authState,
+          intent.workspaceId,
           "API key cannot complete these uploads",
-          authState.limit,
         );
+        if (intentScopeDenied) return intentScopeDenied;
       }
     }
 

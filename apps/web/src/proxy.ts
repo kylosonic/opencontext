@@ -1,7 +1,11 @@
 import NextAuth from "next-auth";
 import { NextResponse } from "next/server";
 import { authConfig } from "@/auth.config";
-import { safeMutation } from "@/server/security/request-origin";
+import {
+  isApiKeyRoute,
+  safeMutation,
+} from "@/server/security/request-origin";
+import { applySecurityHeaders } from "@/server/security/security-headers";
 
 /**
  * Route protection (identity.md B1/B4/B5):
@@ -15,15 +19,8 @@ import { safeMutation } from "@/server/security/request-origin";
  */
 const { auth } = NextAuth(authConfig);
 
-function isApiKeyRoute(pathname: string): boolean {
-  return (
-    pathname === "/api/jobs" ||
-    pathname.startsWith("/api/jobs/") ||
-    pathname === "/api/uploads" ||
-    pathname.startsWith("/api/uploads/") ||
-    pathname === "/api/imports/url" ||
-    pathname === "/api/usage"
-  );
+function withSecurityHeaders(response: NextResponse): NextResponse {
+  return applySecurityHeaders(response);
 }
 
 export const proxy = auth((req) => {
@@ -33,11 +30,11 @@ export const proxy = auth((req) => {
   // container. The incoming Host header is the value browser Origin must
   // match; forwarded hosts are still ignored unless proxy trust is explicit.
   const requestHost = req.headers.get("host") || req.nextUrl.host;
-  if (!safeMutation(req.method, req.headers, requestHost)) {
-    return NextResponse.json(
+  if (!safeMutation(req.method, req.headers, requestHost, pathname)) {
+    return withSecurityHeaders(NextResponse.json(
       { error: { code: "FORBIDDEN", message: "Cross-site request rejected" } },
       { status: 403 },
-    );
+    ));
   }
 
   const authorization = req.headers.get("authorization")?.trim() ?? "";
@@ -47,18 +44,18 @@ export const proxy = auth((req) => {
 
   if (!req.auth && !apiKeyRequest) {
     if (pathname.startsWith("/api/")) {
-      return NextResponse.json(
+      return withSecurityHeaders(NextResponse.json(
         { error: { code: "UNAUTHORIZED", message: "Sign in required" } },
         { status: 401 },
-      );
+      ));
     }
     const callbackUrl = `${pathname}${search}`;
     const signInUrl = new URL("/auth/signin", req.nextUrl);
     signInUrl.searchParams.set("callbackUrl", callbackUrl);
-    return NextResponse.redirect(signInUrl);
+    return withSecurityHeaders(NextResponse.redirect(signInUrl));
   }
 
-  return NextResponse.next();
+  return withSecurityHeaders(NextResponse.next());
 });
 
 export const config = {
@@ -69,6 +66,7 @@ export const config = {
     "/api/workspaces/:path*",
     "/api/invites/:path*",
     "/api/imports/:path*",
+    "/api/search",
     "/api/usage",
     "/api/usage/:path*",
     "/api/billing/:path*",

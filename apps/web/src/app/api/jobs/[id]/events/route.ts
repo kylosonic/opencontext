@@ -5,7 +5,10 @@ import {
   applyRateLimitHeaders,
   RATE_LIMITS,
 } from "@/server/security/rate-limit";
-import { requireAuthWithLimit } from "@/server/session-guard";
+import {
+  assertJobWorkspaceScope,
+  requireAuthWithLimit,
+} from "@/server/session-guard";
 import type { JobStatus } from "@kylosonic/opencontext-schemas";
 
 export const runtime = "nodejs";
@@ -65,12 +68,8 @@ export async function GET(
     if (initial.kind === "FORBIDDEN") {
       return errorResponse("FORBIDDEN", "You don't have access to this job");
     }
-    if (
-      authState.authType === "API_KEY" &&
-      initial.job.workspaceId !== authState.workspaceId
-    ) {
-      return errorResponse("FORBIDDEN", "API key cannot access this job");
-    }
+    const initialScopeDenied = assertJobWorkspaceScope(authState, initial.job);
+    if (initialScopeDenied) return initialScopeDenied;
 
     const encoder = new TextEncoder();
     const userId = authState.userId;
@@ -157,11 +156,13 @@ export async function GET(
                 const cursor = `${current.updatedAt.toISOString()}:${current.status}`;
                 if (cursor !== lastCursor) {
               const detail = await getJob(id, userId);
-              if (
-                detail.kind !== "OK" ||
-                (authState.authType === "API_KEY" &&
-                  detail.job.workspaceId !== authState.workspaceId)
-              ) {
+              if (detail.kind !== "OK") {
+                    send("access-revoked", { id });
+                    close();
+                    break;
+                  }
+                  const scopeDenied = assertJobWorkspaceScope(authState, detail.job);
+                  if (scopeDenied) {
                     send("access-revoked", { id });
                     close();
                     break;

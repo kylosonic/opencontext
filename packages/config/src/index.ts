@@ -198,6 +198,34 @@ export function authSecret(): string {
   );
 }
 
+/**
+ * Root secrets for application data encryption. New writes use the explicit
+ * DATA_ENCRYPTION_KEY when configured; legacy deployments can continue with
+ * AUTH_SECRET until credentials have been re-encrypted.
+ */
+export function dataEncryptionKeys(): { current: string; previous: string[] } {
+  const explicit = getEnv("DATA_ENCRYPTION_KEY")?.trim();
+  if (explicit && !isStrongSecret(explicit, 32)) {
+    throw new Error(
+      "DATA_ENCRYPTION_KEY must be a non-placeholder secret of at least 32 characters",
+    );
+  }
+  const previousRaw = getEnv("DATA_ENCRYPTION_KEY_PREVIOUS") ?? "";
+  const previous = previousRaw
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+  if (previous.some((value) => !isStrongSecret(value, 32))) {
+    throw new Error(
+      "DATA_ENCRYPTION_KEY_PREVIOUS entries must each be at least 32 characters",
+    );
+  }
+  return {
+    current: explicit || authSecret(),
+    previous,
+  };
+}
+
 export interface GitHubAuthConfig {
   clientId: string;
   clientSecret: string;

@@ -7,6 +7,7 @@ import {
 } from "@/server/security/rate-limit";
 import { MAX_MULTIPART_CHUNK_BYTES, storeUploadChunk } from "@/server/uploads";
 import {
+  assertWorkspaceScope,
   errorWithLimit,
   requireAuthWithLimit,
 } from "@/server/session-guard";
@@ -43,13 +44,12 @@ export async function PUT(
       if (!intent) {
         return errorWithLimit("NOT_FOUND", "Upload intent not found", authState.limit);
       }
-      if (intent.workspaceId !== authState.workspaceId) {
-        return errorWithLimit(
-          "FORBIDDEN",
-          "API key cannot upload this chunk",
-          authState.limit,
-        );
-      }
+      const scopeDenied = assertWorkspaceScope(
+        authState,
+        intent.workspaceId,
+        "API key cannot upload this chunk",
+      );
+      if (scopeDenied) return scopeDenied;
     }
 
     const declaredLength = request.headers.get("content-length");

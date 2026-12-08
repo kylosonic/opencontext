@@ -7,6 +7,7 @@ Use a persistent PostgreSQL database and S3-compatible object storage.
 ```bash
 export DATABASE_URL='postgresql://user:password@host:5432/opencontext'
 export AUTH_SECRET='a-long-random-secret'
+export DATA_ENCRYPTION_KEY='a-separate-long-random-secret'
 export AUTH_GITHUB_ID='...'
 export AUTH_GITHUB_SECRET='...'
 export STORAGE_PROVIDER='s3'

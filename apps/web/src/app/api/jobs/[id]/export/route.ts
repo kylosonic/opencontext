@@ -4,6 +4,7 @@ import { buildResultView } from "@/server/jobs/jobViews";
 import { loadJobResultsData } from "@/server/jobs/loadJobResults";
 import { applyRateLimitHeaders, RATE_LIMITS } from "@/server/security/rate-limit";
 import {
+  assertJobWorkspaceScope,
   errorWithLimit,
   requireAuthWithLimit,
 } from "@/server/session-guard";
@@ -44,16 +45,12 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
         authState.limit,
       );
     }
-    if (
-      authState.authType === "API_KEY" &&
-      result.job.workspaceId !== authState.workspaceId
-    ) {
-      return errorWithLimit(
-        "FORBIDDEN",
-        "API key cannot export this job",
-        authState.limit,
-      );
-    }
+    const scopeDenied = assertJobWorkspaceScope(
+      authState,
+      result.job,
+      "API key cannot export this job",
+    );
+    if (scopeDenied) return scopeDenied;
     if (result.job.status !== "COMPLETED" && result.job.status !== "PARTIAL") {
       return errorWithLimit(
         "NOT_FOUND",

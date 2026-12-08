@@ -7,6 +7,7 @@ import {
 } from "@/server/security/rate-limit";
 import { getUploadStatus } from "@/server/uploads";
 import {
+  assertWorkspaceScope,
   errorWithLimit,
   requireAuthWithLimit,
 } from "@/server/session-guard";
@@ -38,13 +39,12 @@ export async function GET(
       if (!intent) {
         return errorWithLimit("NOT_FOUND", "Upload intent not found", authState.limit);
       }
-      if (intent.workspaceId !== authState.workspaceId) {
-        return errorWithLimit(
-          "FORBIDDEN",
-          "API key cannot inspect this upload",
-          authState.limit,
-        );
-      }
+      const scopeDenied = assertWorkspaceScope(
+        authState,
+        intent.workspaceId,
+        "API key cannot inspect this upload",
+      );
+      if (scopeDenied) return scopeDenied;
     }
     const result = await getUploadStatus(id, authState.userId);
     switch (result.kind) {

@@ -59,7 +59,7 @@ function accessibleJobWhere(
     return {
       status,
       workspaceId,
-      OR: [{ userId }, { workspace: { members: { some: { userId } } } }],
+      workspace: { members: { some: { userId } } },
     };
   }
   return {
@@ -67,7 +67,6 @@ function accessibleJobWhere(
     OR: [
       { userId, workspaceId: null },
       { workspace: { members: { some: { userId } } } },
-      { userId, workspaceId: { not: null } },
     ],
   };
 }
@@ -79,12 +78,9 @@ function accessibleVisualScopeSql(userId: string, workspaceId?: string): Prisma.
   if (workspaceId) {
     return Prisma.sql`
       j."workspaceId" = ${workspaceId}
-      AND (
-        j."userId" = ${userId}
-        OR EXISTS (
-          SELECT 1 FROM "WorkspaceMember" wm
-          WHERE wm."workspaceId" = j."workspaceId" AND wm."userId" = ${userId}
-        )
+      AND EXISTS (
+        SELECT 1 FROM "WorkspaceMember" wm
+        WHERE wm."workspaceId" = j."workspaceId" AND wm."userId" = ${userId}
       )
     `;
   }
@@ -93,12 +89,9 @@ function accessibleVisualScopeSql(userId: string, workspaceId?: string): Prisma.
       (j."workspaceId" IS NULL AND j."userId" = ${userId})
       OR (
         j."workspaceId" IS NOT NULL
-        AND (
-          j."userId" = ${userId}
-          OR EXISTS (
-            SELECT 1 FROM "WorkspaceMember" wm
-            WHERE wm."workspaceId" = j."workspaceId" AND wm."userId" = ${userId}
-          )
+        AND EXISTS (
+          SELECT 1 FROM "WorkspaceMember" wm
+          WHERE wm."workspaceId" = j."workspaceId" AND wm."userId" = ${userId}
         )
       )
     )
