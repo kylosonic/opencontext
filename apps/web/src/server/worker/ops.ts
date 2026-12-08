@@ -162,6 +162,15 @@ class ZodStageDataError extends Error {
   }
 }
 
+function normalizedVisibleText(items: unknown): string {
+  if (!Array.isArray(items)) return "";
+  return items
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .join("\n");
+}
+
 async function routeStageData(
   tx: Prisma.TransactionClient,
   jobId: string,
@@ -209,6 +218,7 @@ async function routeStageData(
           visualDescription: observation.visualDescription,
           uiElements: observation.uiElements as Prisma.InputJsonValue,
           visibleText: observation.visibleText as Prisma.InputJsonValue,
+          visibleTextSearch: normalizedVisibleText(observation.visibleText),
           interactions: observation.interactions as Prisma.InputJsonValue,
           layoutDescription: observation.layoutDescription,
           designObservations:

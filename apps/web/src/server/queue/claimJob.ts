@@ -3,6 +3,7 @@ import type { StageState } from "@kylosonic/opencontext-schemas";
 import { prisma } from "@/server/db/prisma";
 import { computeProgress } from "@/server/jobs/progress";
 import { enqueueTerminalWebhookDeliveries } from "@/server/webhooks/deliveries";
+import { recordAnalysisUsage } from "@/server/billing/usage";
 
 /**
  * Queue constants (ADR-0001). The lease is the visibility timeout:
@@ -190,6 +191,7 @@ async function failExhaustedJobs(now: Date): Promise<void> {
         errorStage: errorStage as never,
         failureKind: "TRANSIENT",
         stageStates,
+        completedAt: now,
         claimedBy: null,
         leaseUntil: null,
         availableAt: null,
@@ -198,6 +200,11 @@ async function failExhaustedJobs(now: Date): Promise<void> {
     if (failed.count > 0) {
       const terminal = await prisma.job.findUnique({ where: { id: job.id } });
       if (terminal) {
+        if (terminal.status === "PARTIAL") {
+          await recordAnalysisUsage(terminal.id, "PARTIAL").catch((error) => {
+            console.error("Usage record write failed; reconciliation will retry:", error);
+          });
+        }
         await enqueueTerminalWebhookDeliveries(terminal).catch((error) => {
           console.error("Webhook enqueue failed; operations retry will recover:", error);
         });

@@ -53,5 +53,8 @@ export default defineConfig({
   },
   datasource: {
     url: resolvePostgresDatasourceUrl(),
+    ...(process.env.SHADOW_DATABASE_URL?.trim()
+      ? { shadowDatabaseUrl: process.env.SHADOW_DATABASE_URL.trim() }
+      : {}),
   },
 });

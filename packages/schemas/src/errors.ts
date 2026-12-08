@@ -19,6 +19,8 @@ export const ERROR_CODES = [
   "UPLOAD_INCOMPLETE",
   "RATE_LIMITED",
   "BILLING_UNAVAILABLE",
+  "ACTIVE_SUBSCRIPTION",
+  "STORAGE_UNAVAILABLE",
   "WORKER_UNAUTHORIZED",
   "INTERNAL",
 ] as const;
@@ -86,6 +88,14 @@ export const ERROR_CATALOG = {
   BILLING_UNAVAILABLE: {
     status: 503,
     description: "Stripe billing is disabled or temporarily unavailable.",
+  },
+  ACTIVE_SUBSCRIPTION: {
+    status: 409,
+    description: "The team still has an active Stripe subscription.",
+  },
+  STORAGE_UNAVAILABLE: {
+    status: 503,
+    description: "Stored objects could not be cleaned up; the operation can be retried.",
   },
   WORKER_UNAUTHORIZED: {
     status: 401,

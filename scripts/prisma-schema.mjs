@@ -15,12 +15,44 @@ const outputDir =
     : path.join(repoRoot, "apps", "web", "prisma", ".generated");
 const outputPath = path.join(outputDir, "schema.prisma");
 const source = await readFile(sourcePath, "utf8");
-const generated = source.replace(
+let generated = source.replace(
   /provider\s*=\s*"(?:sqlite|postgresql)"/,
   `provider = "${provider}"`,
 );
 if (generated === source && provider !== "sqlite") {
   throw new Error("Could not replace the Prisma datasource provider");
+}
+
+if (provider === "postgresql") {
+  const postgresSearchIndexes = new Map([
+    [
+      "Job",
+      ['  @@index([displayName(ops: raw("gin_trgm_ops"))], type: Gin, map: "Job_displayName_trgm_idx")'],
+    ],
+    [
+      "TranscriptSegment",
+      ['  @@index([text(ops: raw("gin_trgm_ops"))], type: Gin, map: "TranscriptSegment_text_trgm_idx")'],
+    ],
+    [
+      "VisualObservation",
+      [
+        '  @@index([sceneTitle(ops: raw("gin_trgm_ops"))], type: Gin, map: "VisualObservation_sceneTitle_trgm_idx")',
+        '  @@index([visualDescription(ops: raw("gin_trgm_ops"))], type: Gin, map: "VisualObservation_visualDescription_trgm_idx")',
+        '  @@index([visibleTextSearch(ops: raw("gin_trgm_ops"))], type: Gin, map: "VisualObservation_visibleTextSearch_trgm_idx")',
+      ],
+    ],
+    [
+      "OcrObservation",
+      ['  @@index([text(ops: raw("gin_trgm_ops"))], type: Gin, map: "OCRObservation_text_trgm_idx")'],
+    ],
+  ]);
+  for (const [model, indexes] of postgresSearchIndexes) {
+    const pattern = new RegExp(`(model ${model} \\{[\\s\\S]*?)(\\n\\})`);
+    if (!pattern.test(generated)) {
+      throw new Error(`Could not locate Prisma model ${model}`);
+    }
+    generated = generated.replace(pattern, `$1\n${indexes.join("\n")}$2`);
+  }
 }
 
 await mkdir(outputDir, { recursive: true });

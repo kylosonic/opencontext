@@ -275,6 +275,8 @@ model UploadIntent {
 model Workspace {
   id               String                @id @default(cuid())
   name             String
+  // Team deletion is soft so billing history never becomes personal usage.
+  deletedAt        DateTime?
   createdAt        DateTime              @default(now())
   updatedAt        DateTime              @updatedAt
   members          WorkspaceMember[]
@@ -290,6 +292,7 @@ model Workspace {
   connectors       WorkspaceConnector[]
 
   @@index([createdAt])
+  @@index([deletedAt])
 }
 
 model ApiKey {
@@ -314,8 +317,8 @@ model ApiKey {
 
 model WebhookEndpoint {
   id              String            @id @default(cuid())
-  userId          String
-  user            User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId          String?
+  user            User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
   workspaceId     String?
   workspace       Workspace?        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   name            String
@@ -360,8 +363,8 @@ model WorkspaceConnector {
   configJson      Json
   secretEncrypted String
   secretPrefix    String
-  createdById     String
-  createdBy       User              @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  createdById     String?
+  createdBy       User?             @relation(fields: [createdById], references: [id], onDelete: SetNull)
   createdAt       DateTime          @default(now())
   updatedAt       DateTime          @updatedAt
 
@@ -430,8 +433,8 @@ model WorkspaceScimToken {
   name        String
   prefix      String
   tokenHash   String    @unique
-  createdById String
-  createdBy   User      @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  createdById String?
+  createdBy   User?     @relation(fields: [createdById], references: [id], onDelete: SetNull)
   lastUsedAt  DateTime?
   revokedAt   DateTime?
   createdAt   DateTime  @default(now())
@@ -444,8 +447,8 @@ model JobShare {
   jobId       String
   job         Job       @relation(fields: [jobId], references: [id], onDelete: Cascade)
   tokenHash   String    @unique
-  createdById String
-  createdBy   User      @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  createdById String?
+  createdBy   User?     @relation(fields: [createdById], references: [id], onDelete: SetNull)
   expiresAt   DateTime
   revokedAt   DateTime?
   createdAt   DateTime  @default(now())
@@ -457,8 +460,8 @@ model JobShare {
 model UsageRecord {
   id              String           @id @default(cuid())
   eventKey        String           @unique
-  userId          String
-  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId          String?
+  user            User?            @relation(fields: [userId], references: [id], onDelete: SetNull)
   workspaceId     String?
   workspace       Workspace?       @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
   jobId           String?
@@ -491,6 +494,7 @@ model TranscriptSegment {
 
   @@index([jobId])
   @@index([jobId, start])
+  @@index([createdAt, id])
 }
 
 model VisualObservation {
@@ -504,6 +508,8 @@ model VisualObservation {
   visualDescription  String?
   uiElements         Json
   visibleText        Json
+  // Normalized plain text avoids JSON punctuation false positives in search.
+  visibleTextSearch  String    @default("")
   interactions       Json
   layoutDescription  String?
   designObservations Json
@@ -512,6 +518,7 @@ model VisualObservation {
   createdAt          DateTime  @default(now())
 
   @@index([jobId, timestampSec])
+  @@index([createdAt, id])
 }
 
 model OcrObservation {
@@ -526,6 +533,7 @@ model OcrObservation {
   createdAt    DateTime @default(now())
 
   @@index([jobId, timestampSec])
+  @@index([createdAt, id])
   @@map("OCRObservation")
 }
 
@@ -566,6 +574,14 @@ model BillingAccount {
   subscriptionStatus   String?
   currentPeriodEnd     DateTime?
   cancelAtPeriodEnd    Boolean           @default(false)
+  // Monotonic Stripe event timestamp prevents stale webhooks from
+  // overwriting a newer subscription state.
+  lastStripeEventCreated Int             @default(0)
+  // Cumulative exact micro-USD represented by Stripe invoice items. Cent
+  // remainders carry forward across usage records instead of rounding each
+  // job independently.
+  usageBilledMicros     BigInt          @default(0)
+  usageBilledCents      BigInt          @default(0)
   createdAt            DateTime          @default(now())
   updatedAt            DateTime          @updatedAt
   usageItems           StripeUsageItem[]
@@ -588,6 +604,7 @@ model StripeUsageItem {
   billingAccount      BillingAccount? @relation(fields: [billingAccountId], references: [id], onDelete: SetNull)
   stripeInvoiceItemId String?         @unique
   amountCents         Int             @default(0)
+  allocatedAt         DateTime?
   currency            String          @default("usd")
   status              String          @default("PENDING")
   attempts            Int             @default(0)

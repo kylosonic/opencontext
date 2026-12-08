@@ -199,12 +199,136 @@ describe("workspace governance & VIEWER RBAC", () => {
       "OK",
     );
 
-    // Owner deletes workspace while keeping job alive with workspaceId=null.
+    // Owner deletion removes team jobs and storage while retaining the
+    // workspace row and usage ledger as non-personal billing history.
     const teamJob = await seedCompletedWorkspaceJob(owner.id, wsId);
+    const sourceKey = `jobs/${teamJob.id}/source.mp4`;
+    const usage = await prisma.usageRecord.create({
+      data: {
+        eventKey: `workspace-delete:${wsId}`,
+        userId: owner.id,
+        workspaceId: wsId,
+        kind: "ANALYSIS",
+        quantity: 1,
+        unit: "job",
+        totalCostMicros: 100,
+      },
+    });
     expect((await deleteWorkspace(wsId, admin.id)).kind).toBe("OK");
-    const persistedJob = await prisma.job.findUnique({ where: { id: teamJob.id } });
-    expect(persistedJob).not.toBeNull();
-    expect(persistedJob?.workspaceId).toBeNull();
+    expect(await prisma.job.findUnique({ where: { id: teamJob.id } })).toBeNull();
+    expect(await storage.get(sourceKey)).toBeNull();
+    expect(
+      await prisma.workspace.findUnique({ where: { id: wsId } }),
+    ).toMatchObject({ deletedAt: expect.any(Date) });
+    expect(
+      await prisma.usageRecord.findUnique({ where: { id: usage.id } }),
+    ).toMatchObject({ workspaceId: wsId, userId: owner.id });
+  });
+
+  it("blocks team deletion until an active subscription is canceled", async () => {
+    const owner = await createUser();
+    const created = await createWorkspace(owner.id, "Paid Team");
+    if (created.kind !== "OK") throw new Error("expected workspace");
+    const workspaceId = created.workspace.id;
+    await prisma.billingAccount.create({
+      data: {
+        scopeKey: `workspace:${workspaceId}`,
+        workspaceId,
+        stripeCustomerId: "cus_paid_team",
+        stripeSubscriptionId: "sub_paid_team",
+        subscriptionStatus: "active",
+      },
+    });
+
+    expect(await deleteWorkspace(workspaceId, owner.id)).toEqual({
+      kind: "ACTIVE_SUBSCRIPTION",
+    });
+    expect(
+      await prisma.workspace.findUnique({ where: { id: workspaceId } }),
+    ).toMatchObject({ deletedAt: null });
+
+    await prisma.billingAccount.update({
+      where: { workspaceId },
+      data: { subscriptionStatus: "canceled" },
+    });
+    expect(await deleteWorkspace(workspaceId, owner.id)).toEqual({ kind: "OK" });
+  });
+
+  it("keeps team integrations, shares, and usage history when an admin is deleted", async () => {
+    const owner = await createUser();
+    const admin = await createUser();
+    const created = await createWorkspace(owner.id, "Long-lived Team");
+    if (created.kind !== "OK") throw new Error("expected workspace");
+    const workspaceId = created.workspace.id;
+    await addWorkspaceMember(workspaceId, owner.id, admin.email, "ADMIN");
+    const job = await seedCompletedWorkspaceJob(owner.id, workspaceId);
+    const connector = await prisma.workspaceConnector.create({
+      data: {
+        workspaceId,
+        provider: "GITHUB",
+        configJson: { repo: "kylosonic/opencontext" },
+        secretEncrypted: "sealed",
+        secretPrefix: "ghp_test",
+        createdById: admin.id,
+      },
+    });
+    const scim = await prisma.workspaceScimToken.create({
+      data: {
+        workspaceId,
+        name: "IdP",
+        prefix: "scim_test",
+        tokenHash: "phase3-scim-token-hash",
+        createdById: admin.id,
+      },
+    });
+    const webhook = await prisma.webhookEndpoint.create({
+      data: {
+        workspaceId,
+        userId: admin.id,
+        name: "Team hook",
+        url: "https://example.com/team-hook",
+        secretEncrypted: "sealed",
+        secretPrefix: "whsec_test",
+        events: ["job.completed"],
+      },
+    });
+    const share = await prisma.jobShare.create({
+      data: {
+        jobId: job.id,
+        tokenHash: "phase3-share-token-hash",
+        createdById: admin.id,
+        expiresAt: new Date(Date.now() + 86_400_000),
+      },
+    });
+    const usage = await prisma.usageRecord.create({
+      data: {
+        eventKey: `phase3-admin-delete:${admin.id}`,
+        userId: admin.id,
+        workspaceId,
+        jobId: job.id,
+        kind: "ANALYSIS",
+        quantity: 1,
+        unit: "job",
+        totalCostMicros: 1,
+      },
+    });
+
+    await prisma.user.delete({ where: { id: admin.id } });
+    expect(
+      await prisma.workspaceConnector.findUnique({ where: { id: connector.id } }),
+    ).toMatchObject({ createdById: null });
+    expect(
+      await prisma.workspaceScimToken.findUnique({ where: { id: scim.id } }),
+    ).toMatchObject({ createdById: null });
+    expect(
+      await prisma.webhookEndpoint.findUnique({ where: { id: webhook.id } }),
+    ).toMatchObject({ userId: null });
+    expect(
+      await prisma.jobShare.findUnique({ where: { id: share.id } }),
+    ).toMatchObject({ createdById: null });
+    expect(
+      await prisma.usageRecord.findUnique({ where: { id: usage.id } }),
+    ).toMatchObject({ userId: null, workspaceId });
   });
 
   it("handles hashed email invites, rotation, email mismatch, revocation, expiry, and atomic accept", async () => {

@@ -1,5 +1,6 @@
 import type { WorkspaceRole } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
+import { storage } from "@/server/storage";
 import {
   grantedPermissionsForAssignment,
   hasWorkspacePermission,
@@ -50,7 +51,7 @@ function isPermissionSubset(
 
 export async function listWorkspaces(userId: string): Promise<WorkspaceSummary[]> {
   const memberships = await prisma.workspaceMember.findMany({
-    where: { userId },
+    where: { userId, workspace: { deletedAt: null } },
     include: {
       workspace: {
         include: {
@@ -150,6 +151,8 @@ export async function renameWorkspace(
 export type DeleteWorkspaceResult =
   | { kind: "NOT_FOUND" }
   | { kind: "FORBIDDEN" }
+  | { kind: "ACTIVE_SUBSCRIPTION" }
+  | { kind: "STORAGE_ERROR" }
   | { kind: "OK" };
 
 export async function deleteWorkspace(
@@ -159,7 +162,71 @@ export async function deleteWorkspace(
   const actorRole = await workspaceRole(workspaceId, actorId);
   if (!actorRole) return { kind: "NOT_FOUND" };
   if (actorRole !== "OWNER") return { kind: "FORBIDDEN" };
-  await prisma.workspace.delete({ where: { id: workspaceId } });
+  const workspace = await prisma.workspace.findFirst({
+    where: { id: workspaceId, deletedAt: null },
+    select: {
+      id: true,
+      billingAccount: {
+        select: { stripeSubscriptionId: true, subscriptionStatus: true },
+      },
+      jobs: {
+        select: { sourceKey: true, media: { select: { key: true } } },
+      },
+      uploads: {
+        select: { tempKey: true, multipartUploadId: true },
+      },
+    },
+  });
+  if (!workspace) return { kind: "NOT_FOUND" };
+
+  const activeSubscription =
+    Boolean(workspace.billingAccount?.stripeSubscriptionId) &&
+    !["canceled", "incomplete_expired"].includes(
+      workspace.billingAccount?.subscriptionStatus ?? "",
+    );
+  if (activeSubscription) return { kind: "ACTIVE_SUBSCRIPTION" };
+
+  const keys = new Set<string>();
+  for (const job of workspace.jobs) {
+    if (job.sourceKey) keys.add(job.sourceKey);
+    for (const media of job.media) keys.add(media.key);
+  }
+  for (const upload of workspace.uploads) {
+    keys.add(upload.tempKey);
+    if (upload.multipartUploadId) {
+      try {
+        await storage.abortMultipartUpload(upload.tempKey, upload.multipartUploadId);
+      } catch (error) {
+        console.error("Workspace deletion multipart abort failed:", error);
+        return { kind: "STORAGE_ERROR" };
+      }
+    }
+  }
+  try {
+    await storage.deleteMany([...keys]);
+  } catch (error) {
+    console.error("Workspace deletion object cleanup failed:", error);
+    return { kind: "STORAGE_ERROR" };
+  }
+
+  const deletedAt = new Date();
+  await prisma.$transaction(async (tx) => {
+    // Preserve UsageRecord and BillingAccount rows, and keep the Workspace row
+    // as a deleted history anchor. Remove everything that grants live access.
+    await tx.job.deleteMany({ where: { workspaceId } });
+    await tx.uploadIntent.deleteMany({ where: { workspaceId } });
+    await tx.webhookEndpoint.deleteMany({ where: { workspaceId } });
+    await tx.workspaceConnector.deleteMany({ where: { workspaceId } });
+    await tx.workspaceScimToken.deleteMany({ where: { workspaceId } });
+    await tx.workspaceInvite.deleteMany({ where: { workspaceId } });
+    await tx.apiKey.deleteMany({ where: { workspaceId } });
+    await tx.workspaceMember.deleteMany({ where: { workspaceId } });
+    await tx.workspaceCustomRole.deleteMany({ where: { workspaceId } });
+    await tx.workspace.update({
+      where: { id: workspaceId },
+      data: { deletedAt },
+    });
+  });
   return { kind: "OK" };
 }
 

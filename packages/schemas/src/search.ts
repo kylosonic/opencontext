@@ -27,7 +27,7 @@ export const SearchEvidenceQuerySchema = z.object({
   workspaceId: z.string().trim().min(1).max(128).optional(),
   source: EvidenceSearchSourceSchema.default("all"),
   limit: z.coerce.number().int().min(1).max(50).default(20),
-  cursor: z.string().trim().max(100).optional(),
+  cursor: z.string().trim().max(256).optional(),
 });
 
 export type SearchEvidenceQuery = z.infer<typeof SearchEvidenceQuerySchema>;

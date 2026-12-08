@@ -270,4 +270,39 @@ describe("job rename, re-run, filtered listing, and usage summary", () => {
     expect(teamSummary?.totalStillJobs).toBe(0);
     expect(teamSummary?.recent[0].jobDisplayName).toBe("demo.mp4");
   });
+
+  it("computes totals across every ledger page without truncating at 250", async () => {
+    const user = await createUser();
+    const now = Date.now();
+    await prisma.usageRecord.createMany({
+      data: Array.from({ length: 1_205 }, (_, index) => ({
+        eventKey: `phase3-usage-${index}`,
+        userId: user.id,
+        kind: "ANALYSIS" as const,
+        quantity: index % 2 === 0 ? 2 : 1,
+        unit: index % 2 === 0 ? "media-second" : "job",
+        unitCostMicros: 10,
+        totalCostMicros: 10,
+        metadata: {
+          detailLevel: index % 3 === 0 ? "LOW" : index % 3 === 1 ? "MEDIUM" : "HIGH",
+          sourceExt: index % 2 === 0 ? "mp4" : "png",
+        },
+        createdAt: new Date(now - index * 1_000),
+      })),
+    });
+
+    const summary = await usageSummaryForUser(user.id, { days: 30 });
+    expect(summary).not.toBeNull();
+    expect(summary).toMatchObject({
+      totalRecords: 1_205,
+      totalCostMicros: 12_050,
+      totalMediaSeconds: 1_206,
+      totalStillJobs: 602,
+      bySourceKind: { video: 603, image: 602 },
+    });
+    expect(summary?.recent).toHaveLength(50);
+    expect(
+      Object.values(summary?.byDetailLevel ?? {}).reduce((sum, value) => sum + value, 0),
+    ).toBe(1_205);
+  });
 });

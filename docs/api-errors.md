@@ -28,6 +28,8 @@ exceptions are never exposed as public codes.
 | `UPLOAD_INCOMPLETE` | 409 | The uploaded object is missing or does not match its intent. |
 | `RATE_LIMITED` | 429 | The caller exceeded the configured request rate. |
 | `BILLING_UNAVAILABLE` | 503 | Stripe billing is disabled or temporarily unavailable. |
+| `ACTIVE_SUBSCRIPTION` | 409 | The team still has an active Stripe subscription. |
+| `STORAGE_UNAVAILABLE` | 503 | Stored objects could not be cleaned up; the operation can be retried. |
 | `WORKER_UNAUTHORIZED` | 401 | The worker token or worker identity is invalid. |
 | `INTERNAL` | 500 | The server encountered an unexpected internal failure. |
 

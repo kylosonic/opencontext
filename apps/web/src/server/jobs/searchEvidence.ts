@@ -1,11 +1,19 @@
-import { Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import type {
   EvidenceSearchHit,
   SearchEvidenceQuery,
 } from "@kylosonic/opencontext-schemas";
+import type { JobStatus } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 
-const MAX_CURSOR_OFFSET = 10_000;
+const EVIDENCE_SOURCES = ["job", "transcript", "ocr", "visual"] as const;
+type EvidenceCursorSource = (typeof EVIDENCE_SOURCES)[number];
+
+export interface EvidenceSearchCursor {
+  createdAt: string;
+  sourceType: EvidenceCursorSource;
+  evidenceId: string;
+}
 
 function isPostgres(): boolean {
   return /^postgres(?:ql)?:/i.test(process.env.DATABASE_URL?.trim() ?? "");
@@ -28,23 +36,104 @@ export function evidenceSnippet(text: string, query: string): string {
   return `${start > 0 ? "…" : ""}${compact.slice(start, end)}${end < compact.length ? "…" : ""}`;
 }
 
-export function encodeEvidenceSearchCursor(offset: number): string {
-  return Buffer.from(`opencontext-search:${offset}`, "utf8").toString("base64url");
+export function encodeEvidenceSearchCursor(
+  cursor: EvidenceSearchCursor,
+): string {
+  return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
 }
 
-export function decodeEvidenceSearchCursor(cursor?: string): number | null {
-  if (!cursor) return 0;
+export function decodeEvidenceSearchCursor(
+  cursor?: string,
+): EvidenceSearchCursor | null {
+  if (!cursor) return null;
   try {
     const decoded = Buffer.from(cursor, "base64url").toString("utf8");
-    const match = /^opencontext-search:(\d{1,5})$/.exec(decoded);
-    if (!match) return null;
-    const offset = Number(match[1]);
-    return Number.isSafeInteger(offset) && offset >= 0 && offset <= MAX_CURSOR_OFFSET
-      ? offset
-      : null;
+    const parsed = JSON.parse(decoded) as Partial<EvidenceSearchCursor>;
+    if (
+      typeof parsed.createdAt !== "string" ||
+      typeof parsed.sourceType !== "string" ||
+      typeof parsed.evidenceId !== "string" ||
+      !(EVIDENCE_SOURCES as readonly string[]).includes(parsed.sourceType) ||
+      parsed.evidenceId.length === 0 ||
+      parsed.evidenceId.length > 160 ||
+      !Number.isFinite(Date.parse(parsed.createdAt)) ||
+      new Date(parsed.createdAt).toISOString() !== parsed.createdAt
+    ) {
+      return null;
+    }
+    return parsed as EvidenceSearchCursor;
   } catch {
     return null;
   }
+}
+
+function cursorForSource(
+  cursor: EvidenceSearchCursor | null,
+  sourceType: EvidenceCursorSource,
+) {
+  if (!cursor) return {};
+  const createdAt = new Date(cursor.createdAt);
+  const sourceAfterCursor = sourceType.localeCompare(cursor.sourceType) < 0;
+  const sameSource = sourceType === cursor.sourceType;
+  return {
+    OR: [
+      { createdAt: { lt: createdAt } },
+      ...(sourceAfterCursor ? [{ createdAt }] : []),
+      ...(sameSource
+        ? [
+            {
+              createdAt,
+              id: {
+                lt:
+                  sourceType === "job"
+                    ? cursor.evidenceId.replace(/^job:/, "")
+                    : cursor.evidenceId,
+              },
+            },
+          ]
+        : []),
+    ],
+  };
+}
+
+interface SearchJobContext {
+  id: string;
+  displayName: string;
+  workspaceId: string | null;
+  status: JobStatus;
+  workspace: { name: string } | null;
+}
+
+interface SearchJobRow extends SearchJobContext {
+  createdAt: Date;
+}
+
+interface SearchSegmentRow {
+  id: string;
+  text: string;
+  start: number;
+  createdAt: Date;
+  job: SearchJobContext;
+}
+
+interface SearchOcrRow {
+  id: string;
+  text: string;
+  timestampSec: number;
+  createdAt: Date;
+  job: SearchJobContext;
+}
+
+interface SearchVisualRow {
+  id: string;
+  sceneTitle: string | null;
+  visualDescription: string | null;
+  visibleText: unknown;
+  visibleTextSearch: string;
+  timestampSec: number;
+  certainty: EvidenceSearchHit["certainty"];
+  createdAt: Date;
+  job: SearchJobContext;
 }
 
 function accessibleJobWhere(
@@ -71,61 +160,6 @@ function accessibleJobWhere(
   };
 }
 
-function accessibleVisualScopeSql(userId: string, workspaceId?: string): Prisma.Sql {
-  if (workspaceId === "personal") {
-    return Prisma.sql`j."workspaceId" IS NULL AND j."userId" = ${userId}`;
-  }
-  if (workspaceId) {
-    return Prisma.sql`
-      j."workspaceId" = ${workspaceId}
-      AND EXISTS (
-        SELECT 1 FROM "WorkspaceMember" wm
-        WHERE wm."workspaceId" = j."workspaceId" AND wm."userId" = ${userId}
-      )
-    `;
-  }
-  return Prisma.sql`
-    (
-      (j."workspaceId" IS NULL AND j."userId" = ${userId})
-      OR (
-        j."workspaceId" IS NOT NULL
-        AND EXISTS (
-          SELECT 1 FROM "WorkspaceMember" wm
-          WHERE wm."workspaceId" = j."workspaceId" AND wm."userId" = ${userId}
-        )
-      )
-    )
-  `;
-}
-
-function likePattern(query: string): string {
-  return `%${query.toLowerCase().replace(/[!%_]/g, (character) => `!${character}`)}%`;
-}
-
-async function visualSearchIds(
-  userId: string,
-  query: string,
-  workspaceId: string | undefined,
-  take: number,
-): Promise<string[]> {
-  const pattern = likePattern(query);
-  const rows = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-    SELECT v."id" AS id
-    FROM "VisualObservation" v
-    INNER JOIN "Job" j ON j."id" = v."jobId"
-    WHERE j."status" IN ('COMPLETED', 'PARTIAL')
-      AND ${accessibleVisualScopeSql(userId, workspaceId)}
-      AND (
-        LOWER(COALESCE(v."sceneTitle", '')) LIKE ${pattern} ESCAPE '!'
-        OR LOWER(COALESCE(v."visualDescription", '')) LIKE ${pattern} ESCAPE '!'
-        OR LOWER(CAST(v."visibleText" AS TEXT)) LIKE ${pattern} ESCAPE '!'
-      )
-    ORDER BY v."createdAt" DESC, v."id" DESC
-    LIMIT ${take}
-  `);
-  return rows.map((row) => row.id);
-}
-
 function compareHits(left: EvidenceSearchHit, right: EvidenceSearchHit): number {
   const byDate = right.createdAt.localeCompare(left.createdAt);
   if (byDate !== 0) return byDate;
@@ -139,12 +173,14 @@ function visualMatchingText(
     sceneTitle: string | null;
     visualDescription: string | null;
     visibleText: unknown;
+    visibleTextSearch: string;
   },
   query: string,
 ): string {
   const candidate = [
     observation.sceneTitle,
     observation.visualDescription,
+    observation.visibleTextSearch,
     ...(Array.isArray(observation.visibleText)
       ? observation.visibleText.filter((item): item is string => typeof item === "string")
       : []),
@@ -165,8 +201,8 @@ export async function searchEvidence(
   userId: string,
   input: SearchEvidenceQuery,
 ): Promise<SearchEvidenceResult> {
-  const offset = decodeEvidenceSearchCursor(input.cursor);
-  if (offset === null) return { kind: "INVALID_CURSOR" };
+  const cursor = decodeEvidenceSearchCursor(input.cursor);
+  if (input.cursor && cursor === null) return { kind: "INVALID_CURSOR" };
 
   if (input.workspaceId && input.workspaceId !== "personal") {
     const membership = await prisma.workspaceMember.findUnique({
@@ -179,17 +215,20 @@ export async function searchEvidence(
   }
 
   const jobWhere = accessibleJobWhere(userId, input.workspaceId);
-  const take = offset + input.limit + 1;
+  const take = input.limit + 1;
   const wantTranscript = input.source === "all" || input.source === "transcript";
   const wantOcr = input.source === "all" || input.source === "ocr";
   const wantVisual = input.source === "all" || input.source === "visual";
   const wantJobs = input.source === "all";
   const textQuery = insensitive(input.q);
 
-  const [jobs, segments, ocrRows, visualIds] = await Promise.all([
-    wantJobs
-      ? prisma.job.findMany({
-          where: { ...jobWhere, displayName: textQuery },
+  const jobsPromise: Promise<SearchJobRow[]> = wantJobs
+    ? prisma.job.findMany({
+          where: {
+            ...jobWhere,
+            displayName: textQuery,
+            ...cursorForSource(cursor, "job"),
+          },
           select: {
             id: true,
             displayName: true,
@@ -200,11 +239,15 @@ export async function searchEvidence(
           },
           orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           take,
-        })
-      : Promise.resolve([]),
-    wantTranscript
-      ? prisma.transcriptSegment.findMany({
-          where: { text: textQuery, job: jobWhere },
+      })
+    : Promise.resolve([]);
+  const segmentsPromise: Promise<SearchSegmentRow[]> = wantTranscript
+    ? prisma.transcriptSegment.findMany({
+          where: {
+            text: textQuery,
+            job: jobWhere,
+            ...cursorForSource(cursor, "transcript"),
+          },
           select: {
             id: true,
             text: true,
@@ -222,11 +265,15 @@ export async function searchEvidence(
           },
           orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           take,
-        })
-      : Promise.resolve([]),
-    wantOcr
-      ? prisma.ocrObservation.findMany({
-          where: { text: textQuery, job: jobWhere },
+      })
+    : Promise.resolve([]);
+  const ocrPromise: Promise<SearchOcrRow[]> = wantOcr
+    ? prisma.ocrObservation.findMany({
+          where: {
+            text: textQuery,
+            job: jobWhere,
+            ...cursorForSource(cursor, "ocr"),
+          },
           select: {
             id: true,
             text: true,
@@ -244,54 +291,62 @@ export async function searchEvidence(
           },
           orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           take,
-        })
-      : Promise.resolve([]),
-    wantVisual
-      ? visualSearchIds(userId, input.q, input.workspaceId, take)
-      : Promise.resolve([]),
-  ]);
-
-  const visualRows = visualIds.length
-    ? await prisma.visualObservation.findMany({
-        where: { id: { in: visualIds } },
-        select: {
-          id: true,
-          sceneTitle: true,
-          visualDescription: true,
-          visibleText: true,
-          timestampSec: true,
-          certainty: true,
-          createdAt: true,
-          job: {
-            select: {
-              id: true,
-              displayName: true,
-              workspaceId: true,
-              status: true,
-              workspace: { select: { name: true } },
+      })
+    : Promise.resolve([]);
+  const visualPromise: Promise<SearchVisualRow[]> = wantVisual
+    ? prisma.visualObservation.findMany({
+          where: {
+            job: jobWhere,
+            ...cursorForSource(cursor, "visual"),
+            OR: [
+              { sceneTitle: textQuery },
+              { visualDescription: textQuery },
+              { visibleTextSearch: textQuery },
+            ],
+          },
+          select: {
+            id: true,
+            sceneTitle: true,
+            visualDescription: true,
+            visibleText: true,
+            visibleTextSearch: true,
+            timestampSec: true,
+            certainty: true,
+            createdAt: true,
+            job: {
+              select: {
+                id: true,
+                displayName: true,
+                workspaceId: true,
+                status: true,
+                workspace: { select: { name: true } },
+              },
             },
           },
-        },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          take,
       })
-    : [];
-  const visualById = new Map(visualRows.map((row) => [row.id, row]));
-  const visualHits = visualIds.flatMap((id): EvidenceSearchHit[] => {
-    const row = visualById.get(id);
-    if (!row) return [];
-    return [{
-      jobId: row.job.id,
-      jobDisplayName: row.job.displayName,
-      workspaceId: row.job.workspaceId,
-      workspaceName: row.job.workspace?.name ?? null,
-      jobStatus: row.job.status,
-      sourceType: "visual",
-      evidenceId: row.id,
-      timestampSec: row.timestampSec,
-      snippet: evidenceSnippet(visualMatchingText(row, input.q), input.q),
-      certainty: row.certainty,
-      createdAt: row.createdAt.toISOString(),
-    }];
-  });
+    : Promise.resolve([]);
+  const [jobs, segments, ocrRows, visualRows] = await Promise.all([
+    jobsPromise,
+    segmentsPromise,
+    ocrPromise,
+    visualPromise,
+  ]);
+
+  const visualHits = visualRows.map((row): EvidenceSearchHit => ({
+    jobId: row.job.id,
+    jobDisplayName: row.job.displayName,
+    workspaceId: row.job.workspaceId,
+    workspaceName: row.job.workspace?.name ?? null,
+    jobStatus: row.job.status,
+    sourceType: "visual",
+    evidenceId: row.id,
+    timestampSec: row.timestampSec,
+    snippet: evidenceSnippet(visualMatchingText(row, input.q), input.q),
+    certainty: row.certainty,
+    createdAt: row.createdAt.toISOString(),
+  }));
 
   const hits: EvidenceSearchHit[] = [
     ...jobs.map((job): EvidenceSearchHit => ({
@@ -336,12 +391,18 @@ export async function searchEvidence(
     ...visualHits,
   ].sort(compareHits);
 
+  const page = hits.slice(0, input.limit);
+  const last = page[page.length - 1];
   return {
     kind: "OK",
-    hits: hits.slice(offset, offset + input.limit),
+    hits: page,
     nextCursor:
-      hits.length > offset + input.limit
-        ? encodeEvidenceSearchCursor(offset + input.limit)
+      hits.length > input.limit && last
+        ? encodeEvidenceSearchCursor({
+            createdAt: last.createdAt,
+            sourceType: last.sourceType,
+            evidenceId: last.evidenceId,
+          })
         : null,
   };
 }

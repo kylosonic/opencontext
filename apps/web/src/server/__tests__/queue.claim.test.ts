@@ -3,6 +3,7 @@ import { prisma } from "@/server/db/prisma";
 import {
   claimJob,
   completeJob,
+  failJob,
   isClaimable,
   LEASE_MS,
   QUEUE_MAX_ATTEMPTS,
@@ -176,6 +177,7 @@ describe("claimJob — portable atomic claim (ADR-0001)", () => {
     expect(failed.status).toBe("FAILED");
     expect(failed.claimedBy).toBeNull();
     expect(failed.failureKind).toBe("TRANSIENT");
+    expect(failed.completedAt).toBeInstanceOf(Date);
   });
 
   it("keeps provider-rate-limited jobs claimable beyond the poison-job limit", async () => {
@@ -229,10 +231,12 @@ describe("claimJob — portable atomic claim (ADR-0001)", () => {
     }>;
 
     expect(failed.status).toBe("PARTIAL");
+    expect(failed.completedAt).toBeInstanceOf(Date);
     expect(failed.errorStage).toBe("TRANSCRIBING");
     expect(failedStates[0].status).toBe("SUCCEEDED");
     expect(failedStates[1].status).toBe("FAILED");
     expect(failedStates[1].error).toContain("budget exhausted");
+    expect(await prisma.usageRecord.count({ where: { jobId: job.id } })).toBe(1);
   });
 
   it("fails a rate-limited job at the larger bounded quota budget", async () => {
@@ -252,6 +256,34 @@ describe("claimJob — portable atomic claim (ADR-0001)", () => {
     expect(await claimJob({ workerId: "worker-b" })).toBeNull();
     const failed = await prisma.job.findUniqueOrThrow({ where: { id: job.id } });
     expect(failed.status).toBe("FAILED");
+  });
+
+  it("stamps completedAt and records usage when a worker reports a terminal partial failure", async () => {
+    const user = await createUser();
+    const job = await createQueuedJob(user.id);
+    const claimed = await claimJob({ workerId: "worker-a" });
+    const stageStates = (claimed!.stageStates as Array<Record<string, unknown>>).map(
+      (state, index) => ({
+        ...state,
+        status: index === 0 ? "SUCCEEDED" : index === 1 ? "RUNNING" : "NOT_STARTED",
+      }),
+    );
+    await prisma.job.update({
+      where: { id: job.id },
+      data: { status: "TRANSCRIBING", stageStates },
+    });
+
+    const result = await failJob(job.id, "worker-a", {
+      stage: "TRANSCRIBING",
+      error: "Provider rejected the audio",
+      failureKind: "PERMANENT",
+      retryable: false,
+    });
+    expect(result.kind).toBe("TERMINAL");
+    if (result.kind !== "TERMINAL") return;
+    expect(result.job.status).toBe("PARTIAL");
+    expect(result.job.completedAt).toBeInstanceOf(Date);
+    expect(await prisma.usageRecord.count({ where: { jobId: job.id } })).toBe(1);
   });
 });
 

@@ -64,7 +64,7 @@ afterEach(() => {
 });
 
 describe("Stripe usage billing", () => {
-  it("posts one rounded invoice item and remains idempotent", async () => {
+  it("posts one exact cent-boundary invoice item and remains idempotent", async () => {
     const user = await createUser();
     const usage = await createUsage(user.id, 10_001, "positive");
     await createBillableAccount(user.id);
@@ -80,7 +80,7 @@ describe("Stripe usage billing", () => {
       expect.objectContaining({
         customer: "cus_active",
         subscription: "sub_active",
-        amount: 2,
+        amount: 1,
         currency: "usd",
         metadata: expect.objectContaining({
           usage_record_id: usage.id,
@@ -99,7 +99,7 @@ describe("Stripe usage billing", () => {
       }),
     ).toMatchObject({
       stripeInvoiceItemId: "ii_opencontext",
-      amountCents: 2,
+      amountCents: 1,
       status: "SYNCED",
       attempts: 1,
     });
@@ -149,7 +149,7 @@ describe("Stripe usage billing", () => {
         where: { usageRecordId: usage.id },
       }),
     ).toMatchObject({
-      amountCents: 3,
+      amountCents: 0,
       status: "PENDING",
       lastError: "No billable subscription for this scope",
     });
@@ -175,7 +175,7 @@ describe("Stripe usage billing", () => {
         where: { usageRecordId: usage.id },
       }),
     ).toMatchObject({
-      amountCents: 3,
+      amountCents: 0,
       status: "PENDING",
       lastError: "No billable subscription for this scope",
     });
@@ -274,5 +274,36 @@ describe("Stripe usage billing", () => {
     });
     expect(create).toHaveBeenCalledTimes(2);
     expect(unlinked.id).not.toBe(failed.id);
+  });
+
+  it("carries sub-cent remainders forward instead of rounding up every job", async () => {
+    const user = await createUser();
+    await createBillableAccount(user.id, "remainder");
+    const first = await createUsage(user.id, 5_000, "remainder-1");
+    const second = await createUsage(user.id, 5_000, "remainder-2");
+    const stripe = new Stripe(TEST_SECRET);
+    const create = vi
+      .spyOn(stripe.invoiceItems, "create")
+      .mockResolvedValue({ id: "ii_remainder" } as never);
+
+    expect(
+      await syncUsageRecordToStripe(first.id, { config: TEST_CONFIG, stripe }),
+    ).toBe("SKIPPED_ZERO");
+    expect(
+      await syncUsageRecordToStripe(second.id, { config: TEST_CONFIG, stripe }),
+    ).toBe("SYNCED");
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ amount: 1 }),
+      expect.any(Object),
+    );
+    expect(
+      await prisma.billingAccount.findUnique({
+        where: { userId: user.id },
+      }),
+    ).toMatchObject({
+      usageBilledMicros: BigInt(10_000),
+      usageBilledCents: BigInt(1),
+    });
   });
 });

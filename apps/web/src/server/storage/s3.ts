@@ -281,13 +281,17 @@ export class S3Storage implements Storage {
   }
 
   async abortMultipartUpload(key: string, uploadId: string): Promise<void> {
-    await this.client.send(
-      new AbortMultipartUploadCommand({
-        Bucket: this.config.bucket,
-        Key: key,
-        UploadId: uploadId,
-      }),
-    );
+    try {
+      await this.client.send(
+        new AbortMultipartUploadCommand({
+          Bucket: this.config.bucket,
+          Key: key,
+          UploadId: uploadId,
+        }),
+      );
+    } catch (error) {
+      if (!isNotFound(error)) throw error;
+    }
   }
 
   async presign(key: string, expiresInSec = 900): Promise<string | null> {
@@ -362,5 +366,10 @@ export class S3Storage implements Storage {
 
 function isNotFound(error: unknown): boolean {
   const name = (error as { name?: string })?.name;
-  return name === "NoSuchKey" || name === "NotFound" || name === "404";
+  return (
+    name === "NoSuchKey" ||
+    name === "NoSuchUpload" ||
+    name === "NotFound" ||
+    name === "404"
+  );
 }

@@ -80,6 +80,7 @@ export async function failJob(jobId: string, workerId: string, input: FailInput)
       errorStage: input.stage as never,
       failureKind: input.failureKind,
       stageStates,
+      completedAt: now,
       claimedBy: null,
       leaseUntil: null,
       availableAt: null,
