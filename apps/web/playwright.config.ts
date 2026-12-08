@@ -20,7 +20,7 @@ export default defineConfig({
       "node -e \"const fs=require('node:fs'); fs.rmSync('prisma/e2e.db',{force:true}); fs.writeFileSync('prisma/e2e.db',new Uint8Array())\" && " +
       "node ../../scripts/prisma-generate.mjs && " +
       "npx prisma migrate deploy --config prisma.config.ts && npm run start",
-    url: "http://127.0.0.1:3100/api/health/ready",
+    url: "http://127.0.0.1:3100/auth/signin",
     reuseExistingServer: !process.env.CI,
     timeout: 180_000,
     env: {
