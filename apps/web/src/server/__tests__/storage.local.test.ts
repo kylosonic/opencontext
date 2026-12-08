@@ -52,6 +52,26 @@ describe("LocalDiskStorage (ADR-0004 dev provider)", () => {
     expect(await storage.stream("jobs/missing/source.mp4")).toBeNull();
   });
 
+  it("streams an inclusive byte range", async () => {
+    await storage.put("jobs/range/source.bin", testStream(), {
+      sizeBytes: TEST_BYTES.length,
+    });
+    const stream = await storage.stream("jobs/range/source.bin", { start: 2, end: 5 });
+    expect(stream).not.toBeNull();
+    expect(new Uint8Array(await new Response(stream).arrayBuffer())).toEqual(
+      TEST_BYTES.slice(2, 6),
+    );
+  });
+
+  it("aborts an oversized bounded write without leaving a partial object", async () => {
+    await expect(
+      storage.putBounded("jobs/oversized/source.bin", testStream(), {
+        maxBytes: TEST_BYTES.length - 1,
+      }),
+    ).rejects.toThrow(/STORAGE_TOO_LARGE|exceeded/);
+    expect(await storage.get("jobs/oversized/source.bin")).toBeNull();
+  });
+
   it("head returns size without downloading and null when missing", async () => {
     await storage.put("jobs/head/source.mp4", testStream(), {
       sizeBytes: TEST_BYTES.length,

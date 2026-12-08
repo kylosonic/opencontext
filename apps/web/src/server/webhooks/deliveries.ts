@@ -81,7 +81,7 @@ export async function enqueueTerminalWebhookDeliveries(
   const deliveryIds: string[] = [];
   for (const endpoint of endpoints) {
     if (!parseStoredWebhookEvents(endpoint.events).includes(event)) continue;
-    const eventKey = `${endpoint.id}:${job.id}:${event}`;
+    const eventKey = `${endpoint.id}:${job.id}:${job.retryCount}:${event}`;
     const delivery = await prisma.webhookDelivery.upsert({
       where: { eventKey },
       create: {
@@ -97,8 +97,15 @@ export async function enqueueTerminalWebhookDeliveries(
     if (delivery.status === "PENDING") deliveryIds.push(delivery.id);
   }
   if (deliveryIds.length > 0) {
-    await dispatchWebhookDeliveries({ deliveryIds, transport }).catch((error) => {
-      console.error("Immediate webhook dispatch failed; operations retry will recover:", safeError(error));
+    // The delivery rows are durable before this point. Never hold the worker
+    // completion/failure response open for a customer-controlled endpoint.
+    setImmediate(() => {
+      void dispatchWebhookDeliveries({ deliveryIds, transport }).catch((error) => {
+        console.error(
+          "Immediate webhook dispatch failed; operations retry will recover:",
+          safeError(error),
+        );
+      });
     });
   }
   return deliveryIds.length;
@@ -156,17 +163,31 @@ export async function dispatchWebhookDeliveries(
     result.attempted += 1;
 
     const attempt = delivery.attempts + 1;
+    const deliveryJob = delivery.job;
+    if (delivery.eventType !== "webhook.test" && !deliveryJob) {
+      await prisma.webhookDelivery.update({
+        where: { id: delivery.id },
+        data: {
+          status: "FAILED",
+          attempts: Math.max(attempt, 1),
+          nextAttemptAt: null,
+          lastError: "Source job was deleted",
+        },
+      });
+      result.failed += 1;
+      continue;
+    }
     try {
       const secret = decryptWebhookSecret(delivery.endpoint.secretEncrypted);
       const payload =
-        delivery.eventType === "webhook.test" || !delivery.job
+        delivery.eventType === "webhook.test"
           ? {
               event: "webhook.test",
               endpointId: delivery.endpointId,
               message: "OpenContext webhook delivery test",
             }
           : await jobPayload(
-              delivery.job,
+              deliveryJob!,
               delivery.eventType as WebhookJobPayload["event"],
             );
       const body = JSON.stringify(payload);

@@ -4,6 +4,7 @@ import {
   isPreviewableSourceExtension,
 } from "@/lib/media-formats";
 import { storage } from "@/server/storage";
+import type { ByteRange } from "@/server/storage/types";
 
 export interface ResolvedSourceAsset {
   key: string;
@@ -67,18 +68,59 @@ export function resolveSourceAsset(
  * Stream a resolved job source asset with safe caching, MIME sniffing
  * disabled, and same-origin framing headers for inline PDF viewing.
  */
+export function parseByteRange(
+  header: string | null | undefined,
+  sizeBytes: number,
+): ByteRange | "INVALID" | null {
+  if (!header) return null;
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!match || (!match[1] && !match[2]) || sizeBytes <= 0) return "INVALID";
+  if (!match[1]) {
+    const suffixLength = Number(match[2]);
+    if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) return "INVALID";
+    return { start: Math.max(0, sizeBytes - suffixLength), end: sizeBytes - 1 };
+  }
+  const start = Number(match[1]);
+  const requestedEnd = match[2] ? Number(match[2]) : sizeBytes - 1;
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(requestedEnd) ||
+    start < 0 ||
+    start >= sizeBytes ||
+    requestedEnd < start
+  ) {
+    return "INVALID";
+  }
+  return { start, end: Math.min(requestedEnd, sizeBytes - 1) };
+}
+
 export async function buildSourceStreamResponse(
   asset: ResolvedSourceAsset,
   options: {
     includeContentLength?: boolean;
     pdfFilenameDisposition?: boolean;
     downloadFilename?: string;
+    rangeHeader?: string | null;
   } = {},
 ): Promise<Response | null> {
-  const head = options.includeContentLength
-    ? await storage.head(asset.key)
-    : null;
-  const body = await storage.stream(asset.key);
+  const head = await storage.head(asset.key);
+  if (!head) return null;
+  const range = options.downloadFilename
+    ? null
+    : parseByteRange(options.rangeHeader, head.sizeBytes);
+  if (range === "INVALID") {
+    return new Response(null, {
+      status: 416,
+      headers: {
+        "Accept-Ranges": "bytes",
+        "Content-Range": `bytes */${head.sizeBytes}`,
+        "Content-Length": "0",
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+  }
+  const body = await storage.stream(asset.key, range ?? undefined);
   if (!body) return null;
 
   const isPdf = asset.contentType === "application/pdf";
@@ -86,8 +128,12 @@ export async function buildSourceStreamResponse(
     "Content-Type": asset.contentType,
     "Cache-Control": "private, no-store",
     "X-Content-Type-Options": "nosniff",
+    "Accept-Ranges": "bytes",
   };
-  if (head && head.sizeBytes > 0) {
+  if (range) {
+    headers["Content-Range"] = `bytes ${range.start}-${range.end}/${head.sizeBytes}`;
+    headers["Content-Length"] = String(range.end - range.start + 1);
+  } else if (head.sizeBytes >= 0) {
     headers["Content-Length"] = String(head.sizeBytes);
   }
   if (options.downloadFilename) {
@@ -107,5 +153,5 @@ export async function buildSourceStreamResponse(
     headers["Content-Security-Policy"] = "frame-ancestors 'self'";
   }
 
-  return new Response(body, { headers });
+  return new Response(body, { status: range ? 206 : 200, headers });
 }

@@ -46,6 +46,7 @@ export async function GET(
     }
     const response = await buildSourceStreamResponse(asset, {
       includeContentLength: true,
+      rangeHeader: request.headers.get("range"),
     });
     if (!response) {
       return errorResponse("NOT_FOUND", "Shared source not found");

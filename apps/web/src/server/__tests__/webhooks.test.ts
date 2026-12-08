@@ -1,4 +1,5 @@
 import { createCipheriv, createHmac, hkdfSync, randomBytes } from "node:crypto";
+import { createServer } from "node:http";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { authSecret } from "@opencontext/config";
 
@@ -33,6 +34,7 @@ import {
 } from "@/server/webhooks/deliveries";
 import {
   buildWebhookHeaders,
+  sendPinnedWebhookRequest,
   resolveWebhookDestination,
   signWebhookBody,
   type WebhookTransport,
@@ -178,6 +180,32 @@ describe("webhook transport security and signatures", () => {
     expect(headers["X-OpenContext-Delivery"]).toBe("delivery_1");
     expect(headers["X-OpenContext-Timestamp"]).toBe(String(timestampSec));
   });
+
+  it("stops a slow oversized webhook response at the snippet limit", async () => {
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { "Content-Type": "text/plain" });
+      const chunk = Buffer.alloc(1_024, 97);
+      const timer = setInterval(() => response.write(chunk), 5);
+      response.once("close", () => clearInterval(timer));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("server did not bind");
+      const response = await sendPinnedWebhookRequest(
+        new URL(`http://127.0.0.1:${address.port}/hook`),
+        { address: "127.0.0.1", family: 4 },
+        { "Content-Type": "application/json" },
+        "{}",
+      );
+      expect(response.statusCode).toBe(200);
+      expect(Buffer.byteLength(response.bodySnippet)).toBeLessThanOrEqual(4 * 1_024);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+  });
 });
 
 describe("terminal webhook delivery", () => {
@@ -200,6 +228,12 @@ describe("terminal webhook delivery", () => {
     const transport = successfulTransport();
 
     expect(await enqueueTerminalWebhookDeliveries(job, transport)).toBe(1);
+    await vi.waitFor(async () => {
+      expect(
+        (await prisma.webhookDelivery.findFirstOrThrow({ where: { jobId: job.id } }))
+          .status,
+      ).toBe("DELIVERED");
+    });
     expect(await enqueueTerminalWebhookDeliveries(job, transport)).toBe(0);
     expect(transport.request).toHaveBeenCalledTimes(1);
     expect(await prisma.webhookDelivery.count({ where: { jobId: job.id } })).toBe(1);
@@ -231,6 +265,12 @@ describe("terminal webhook delivery", () => {
     };
     const before = Date.now();
     await enqueueTerminalWebhookDeliveries(job, transport);
+    await vi.waitFor(async () => {
+      expect(
+        (await prisma.webhookDelivery.findFirstOrThrow({ where: { jobId: job.id } }))
+          .attempts,
+      ).toBe(1);
+    });
     let delivery = await prisma.webhookDelivery.findFirstOrThrow({
       where: { jobId: job.id },
     });
@@ -279,12 +319,75 @@ describe("terminal webhook delivery", () => {
       kind: "OK",
       job: { status: "COMPLETED" },
     });
+    await vi.waitFor(async () => {
+      expect(
+        (await prisma.webhookDelivery.findFirstOrThrow({ where: { jobId: job.id } }))
+          .attempts,
+      ).toBe(1);
+    });
     const delivery = await prisma.webhookDelivery.findFirstOrThrow({
       where: { jobId: job.id },
     });
     expect(delivery.status).toBe("PENDING");
     expect(delivery.attempts).toBe(1);
     expect(delivery.lastError).toContain("Private network URLs are not allowed");
+  });
+
+  it("uses the job retry generation in the idempotency key", async () => {
+    const owner = await createUser();
+    const workspace = await createWorkspace(owner.id, "Retry generations");
+    if (workspace.kind !== "OK") throw new Error("workspace creation failed");
+    await createEndpoint(workspace.workspace.id, owner.id);
+    const job = await prisma.job.create({
+      data: {
+        userId: owner.id,
+        workspaceId: workspace.workspace.id,
+        displayName: "retried.mp4",
+        status: "COMPLETED",
+        retryCount: 2,
+        completedAt: new Date(),
+        stageStates: initialStageStates(),
+      },
+    });
+    const transport = successfulTransport();
+    await enqueueTerminalWebhookDeliveries(job, transport);
+    await vi.waitFor(() => expect(transport.request).toHaveBeenCalledTimes(1));
+    const delivery = await prisma.webhookDelivery.findFirstOrThrow({
+      where: { jobId: job.id },
+    });
+    expect(delivery.eventKey).toContain(`:${job.id}:2:job.completed`);
+  });
+
+  it("fails a deleted-job delivery instead of morphing it into a test event", async () => {
+    const owner = await createUser();
+    const workspace = await createWorkspace(owner.id, "Deleted job");
+    if (workspace.kind !== "OK") throw new Error("workspace creation failed");
+    const endpoint = await createEndpoint(workspace.workspace.id, owner.id);
+    const job = await createQueuedJob(owner.id);
+    const delivery = await prisma.webhookDelivery.create({
+      data: {
+        endpointId: endpoint.id,
+        jobId: job.id,
+        eventType: "job.failed",
+        eventKey: `${endpoint.id}:${job.id}:0:job.failed`,
+        nextAttemptAt: new Date(0),
+      },
+    });
+    await prisma.job.delete({ where: { id: job.id } });
+    const transport = successfulTransport();
+    const result = await dispatchWebhookDeliveries({
+      deliveryIds: [delivery.id],
+      transport,
+    });
+    expect(result.failed).toBe(1);
+    expect(transport.request).not.toHaveBeenCalled();
+    const updated = await prisma.webhookDelivery.findUniqueOrThrow({
+      where: { id: delivery.id },
+    });
+    expect(updated).toMatchObject({
+      status: "FAILED",
+      lastError: "Source job was deleted",
+    });
   });
 });
 

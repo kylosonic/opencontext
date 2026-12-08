@@ -143,15 +143,33 @@ class OpenContextClient:
             with source.open("rb") as handle:
                 for part_number in range(1, int(intent["totalParts"]) + 1):
                     chunk = handle.read(resolved_chunk_size)
-                    self._request(
-                        "PUT",
-                        f"/api/uploads/{upload_id}/chunks/{part_number}",
-                        content=chunk,
-                        headers={
-                            **self._headers,
-                            "Content-Type": "application/octet-stream",
-                        },
-                    )
+                    signed = self._request(
+                        "POST",
+                        f"/api/uploads/{upload_id}/chunks/{part_number}/sign",
+                    ).json()
+                    target_url = signed.get("url")
+                    if target_url:
+                        upload = self._client.put(str(target_url), content=chunk)
+                        if upload.status_code >= 400:
+                            raise OpenContextApiError(
+                                upload.status_code,
+                                "UPLOAD_FAILED",
+                                f"Multipart storage upload failed ({upload.status_code})",
+                            )
+                        self._request(
+                            "POST",
+                            f"/api/uploads/{upload_id}/chunks/{part_number}/confirm",
+                        )
+                    else:
+                        self._request(
+                            "PUT",
+                            f"/api/uploads/{upload_id}/chunks/{part_number}",
+                            content=chunk,
+                            headers={
+                                **self._headers,
+                                "Content-Type": "application/octet-stream",
+                            },
+                        )
         else:
             intent_response = self._request(
                 "POST", "/api/uploads", json_body=body, headers=self._json_headers

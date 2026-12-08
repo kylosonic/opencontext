@@ -139,14 +139,51 @@ export function putChunkWithProgress(
         resolve();
         return;
       }
-      reject(
-        new UploadRequestError("TRANSFER_FAILED", "A file chunk failed to upload."),
-      );
+      let code = "TRANSFER_FAILED";
+      let message = "A file chunk failed to upload.";
+      try {
+        const body = JSON.parse(xhr.responseText) as {
+          error?: { code?: string; message?: string };
+        };
+        code = body.error?.code ?? code;
+        message = body.error?.message ?? message;
+      } catch {
+        // Preserve the stable fallback when the response is not JSON.
+      }
+      reject(new UploadRequestError(code, message));
     };
     xhr.onerror = () =>
       reject(new UploadRequestError("NETWORK", "Network error"));
     xhr.onabort = () =>
       reject(new UploadRequestError("CANCELED", "Upload canceled"));
+    xhr.send(chunk);
+  });
+  return { promise, abort: () => xhr.abort() };
+}
+
+/** PUT one chunk directly to a presigned S3-compatible endpoint. */
+export function putPresignedChunkWithProgress(
+  url: string,
+  chunk: Blob,
+  onProgress: (loadedBytes: number) => void,
+): { promise: Promise<void>; abort: () => void } {
+  const xhr = new XMLHttpRequest();
+  const promise = new Promise<void>((resolve, reject) => {
+    xhr.open("PUT", url);
+    xhr.withCredentials = false;
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress(event.loaded);
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress(chunk.size);
+        resolve();
+        return;
+      }
+      reject(new UploadRequestError("TRANSFER_FAILED", "The storage upload failed."));
+    };
+    xhr.onerror = () => reject(new UploadRequestError("NETWORK", "Network error"));
+    xhr.onabort = () => reject(new UploadRequestError("CANCELED", "Upload canceled"));
     xhr.send(chunk);
   });
   return { promise, abort: () => xhr.abort() };
@@ -241,16 +278,38 @@ export async function uploadResumableFile(
     const end = Math.min(file.size, start + chunkSizeBytes);
     const slice = file.slice(start, end);
 
-    const chunkTransfer = putChunkWithProgress(uploadId, partNumber, slice, (loaded) => {
+    const signResponse = await fetch(
+      `/api/uploads/${encodeURIComponent(uploadId)}/chunks/${partNumber}/sign`,
+      { method: "POST", headers: { Accept: "application/json" } },
+    );
+    if (!signResponse.ok) throw await uploadError(signResponse);
+    const signed = (await signResponse.json()) as { url: string | null };
+    const chunkTransfer = signed.url
+      ? putPresignedChunkWithProgress(signed.url, slice, (loaded) => {
+          const totalLoaded = completedBytes + Math.min(slice.size, loaded);
+          options.onProgress(
+            Math.round((totalLoaded / Math.max(1, file.size)) * 95),
+            partNumber,
+            totalParts,
+          );
+        })
+      : putChunkWithProgress(uploadId, partNumber, slice, (loaded) => {
       const totalLoaded = completedBytes + Math.min(slice.size, loaded);
       options.onProgress(
         Math.round((totalLoaded / Math.max(1, file.size)) * 95),
         partNumber,
         totalParts,
       );
-    });
+        });
     options.registerAbort(chunkTransfer.abort);
     await chunkTransfer.promise;
+    if (signed.url) {
+      const confirm = await fetch(
+        `/api/uploads/${encodeURIComponent(uploadId)}/chunks/${partNumber}/confirm`,
+        { method: "POST", headers: { Accept: "application/json" } },
+      );
+      if (!confirm.ok) throw await uploadError(confirm);
+    }
     options.registerAbort(null);
     completedParts.add(partNumber);
     completedBytes += slice.size;

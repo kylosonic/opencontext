@@ -9,6 +9,7 @@ import {
   DeleteObjectsCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  ListPartsCommand,
   PutObjectCommand,
   S3Client,
   UploadPartCommand,
@@ -16,7 +17,13 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { awsCredentialsProvider } from "@vercel/oidc-aws-credentials-provider";
 import type { S3Config } from "@opencontext/config";
-import type { MoveOptions, MultipartPart, Storage, PutOptions } from "./types";
+import type {
+  ByteRange,
+  MoveOptions,
+  MultipartPart,
+  PutOptions,
+  Storage,
+} from "./types";
 
 /**
  * S3-compatible object storage (ADR-0004) via @aws-sdk/client-s3 — covers
@@ -63,6 +70,35 @@ export class S3Storage implements Storage {
     );
   }
 
+  async putBounded(
+    key: string,
+    body: ReadableStream<Uint8Array>,
+    options: { contentType?: string; maxBytes: number },
+  ): Promise<{ sizeBytes: number }> {
+    let sizeBytes = 0;
+    const bounded = body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          sizeBytes += chunk.byteLength;
+          if (sizeBytes > options.maxBytes) {
+            controller.error(new Error("STORAGE_TOO_LARGE"));
+            return;
+          }
+          controller.enqueue(chunk);
+        },
+      }),
+    );
+    await this.client.send(
+      new PutObjectCommand({
+        Bucket: this.config.bucket,
+        Key: key,
+        Body: Readable.fromWeb(bounded as unknown as NodeReadableStream<Uint8Array>),
+        ContentType: options.contentType,
+      }),
+    );
+    return { sizeBytes };
+  }
+
   async get(key: string): Promise<Uint8Array | null> {
     try {
       const response = await this.client.send(
@@ -96,10 +132,14 @@ export class S3Storage implements Storage {
     }
   }
 
-  async stream(key: string): Promise<ReadableStream<Uint8Array> | null> {
+  async stream(key: string, range?: ByteRange): Promise<ReadableStream<Uint8Array> | null> {
     try {
       const response = await this.client.send(
-        new GetObjectCommand({ Bucket: this.config.bucket, Key: key }),
+        new GetObjectCommand({
+          Bucket: this.config.bucket,
+          Key: key,
+          ...(range ? { Range: `bytes=${range.start}-${range.end}` } : {}),
+        }),
       );
       const body = response.Body as
         | { transformToWebStream?: () => ReadableStream<Uint8Array> }
@@ -175,6 +215,48 @@ export class S3Storage implements Storage {
       throw new Error(`S3 did not return an ETag for part ${partNumber}`);
     }
     return { etag: response.ETag };
+  }
+
+  async listMultipartParts(
+    key: string,
+    uploadId: string,
+  ): Promise<Array<MultipartPart & { sizeBytes: number }>> {
+    const response = await this.client.send(
+      new ListPartsCommand({
+        Bucket: this.config.bucket,
+        Key: key,
+        UploadId: uploadId,
+      }),
+    );
+    return (response.Parts ?? []).flatMap((part) =>
+      part.PartNumber && part.ETag
+        ? [{
+            partNumber: part.PartNumber,
+            etag: part.ETag,
+            sizeBytes: part.Size ?? 0,
+          }]
+        : [],
+    );
+  }
+
+  async presignUploadPart(
+    key: string,
+    uploadId: string,
+    partNumber: number,
+    sizeBytes: number,
+    expiresInSec = 900,
+  ): Promise<string | null> {
+    return getSignedUrl(
+      this.client,
+      new UploadPartCommand({
+        Bucket: this.config.bucket,
+        Key: key,
+        UploadId: uploadId,
+        PartNumber: partNumber,
+        ContentLength: sizeBytes,
+      }),
+      { expiresIn: expiresInSec },
+    );
   }
 
   async completeMultipartUpload(

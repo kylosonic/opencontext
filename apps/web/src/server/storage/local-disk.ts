@@ -4,7 +4,13 @@ import { copyFile, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } f
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import type { MultipartPart, Storage, PutOptions, MoveOptions } from "./types";
+import type {
+  ByteRange,
+  MultipartPart,
+  Storage,
+  PutOptions,
+  MoveOptions,
+} from "./types";
 
 /**
  * Local-disk storage (dev default, ADR-0004). Objects live under
@@ -82,21 +88,63 @@ export class LocalDiskStorage implements Storage {
     await this.ensureParent(key);
     await this.assertNoSymlinks(this.resolve(key));
     let received = 0;
+    const target = this.resolve(key);
     const counter = new Transform({
       transform(chunk: Buffer, _encoding, callback) {
         received += chunk.length;
+        if (received > options.sizeBytes) {
+          callback(new Error(`Storage write exceeded ${options.sizeBytes} bytes for ${key}`));
+          return;
+        }
         callback(null, chunk);
       },
     });
     const nodeReadable = Readable.fromWeb(body as Parameters<typeof Readable.fromWeb>[0]);
-    await pipeline(nodeReadable, counter, createWriteStream(this.resolve(key)));
+    try {
+      await pipeline(nodeReadable, counter, createWriteStream(target));
+    } catch (error) {
+      await rm(target, { force: true }).catch(() => undefined);
+      throw error;
+    }
     if (received !== options.sizeBytes) {
       // Truncated or oversized transfer — remove the partial object.
-      await rm(this.resolve(key), { force: true });
+      await rm(target, { force: true });
       throw new Error(
         `Storage write size mismatch for ${key}: expected ${options.sizeBytes}, received ${received}`,
       );
     }
+  }
+
+  async putBounded(
+    key: string,
+    body: ReadableStream<Uint8Array>,
+    options: { contentType?: string; maxBytes: number },
+  ): Promise<{ sizeBytes: number }> {
+    void options.contentType;
+    await this.ensureParent(key);
+    const target = this.resolve(key);
+    let sizeBytes = 0;
+    const counter = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        sizeBytes += chunk.length;
+        if (sizeBytes > options.maxBytes) {
+          callback(new Error("STORAGE_TOO_LARGE"));
+          return;
+        }
+        callback(null, chunk);
+      },
+    });
+    try {
+      await pipeline(
+        Readable.fromWeb(body as Parameters<typeof Readable.fromWeb>[0]),
+        counter,
+        createWriteStream(target),
+      );
+    } catch (error) {
+      await rm(target, { force: true }).catch(() => undefined);
+      throw error;
+    }
+    return { sizeBytes };
   }
 
   async get(key: string): Promise<Uint8Array | null> {
@@ -133,7 +181,7 @@ export class LocalDiskStorage implements Storage {
     }
   }
 
-  async stream(key: string): Promise<ReadableStream<Uint8Array> | null> {
+  async stream(key: string, range?: ByteRange): Promise<ReadableStream<Uint8Array> | null> {
     const target = this.resolve(key);
     try {
       await this.assertNoSymlinks(target);
@@ -147,7 +195,9 @@ export class LocalDiskStorage implements Storage {
       }
       throw error;
     }
-    return Readable.toWeb(createReadStream(target)) as ReadableStream<Uint8Array>;
+    return Readable.toWeb(
+      range ? createReadStream(target, range) : createReadStream(target),
+    ) as ReadableStream<Uint8Array>;
   }
 
   async move(
@@ -243,6 +293,47 @@ export class LocalDiskStorage implements Storage {
     await writeFile(partPath, body);
     const etag = createHash("sha256").update(body).digest("hex");
     return { etag };
+  }
+
+  async listMultipartParts(
+    _key: string,
+    uploadId: string,
+  ): Promise<Array<MultipartPart & { sizeBytes: number }>> {
+    const dir = this.multipartDir(uploadId);
+    const entries = await import("node:fs/promises").then(({ readdir }) =>
+      readdir(dir).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return [];
+        throw error;
+      }),
+    );
+    const parts: Array<MultipartPart & { sizeBytes: number }> = [];
+    for (const entry of entries) {
+      const match = /^part-(\d{5})$/.exec(entry);
+      if (!match) continue;
+      const partNumber = Number(match[1]);
+      const info = await stat(path.join(dir, entry));
+      const hash = createHash("sha256");
+      for await (const chunk of createReadStream(path.join(dir, entry))) {
+        hash.update(chunk as Buffer);
+      }
+      parts.push({ partNumber, etag: hash.digest("hex"), sizeBytes: info.size });
+    }
+    return parts.sort((left, right) => left.partNumber - right.partNumber);
+  }
+
+  async presignUploadPart(
+    _key: string,
+    _uploadId: string,
+    _partNumber: number,
+    _sizeBytes: number,
+    _expiresInSec?: number,
+  ): Promise<string | null> {
+    void _key;
+    void _uploadId;
+    void _partNumber;
+    void _sizeBytes;
+    void _expiresInSec;
+    return null;
   }
 
   async completeMultipartUpload(

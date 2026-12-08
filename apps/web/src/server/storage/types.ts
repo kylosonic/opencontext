@@ -18,6 +18,13 @@ export interface StoredObjectInfo {
   etag?: string | null;
 }
 
+export interface ByteRange {
+  /** Inclusive byte offset. */
+  start: number;
+  /** Inclusive byte offset. */
+  end: number;
+}
+
 export interface MoveOptions {
   /** Pin S3 copy to the object version that passed content validation. */
   etag?: string;
@@ -37,6 +44,13 @@ export interface Storage {
    */
   put(key: string, body: ReadableStream<Uint8Array>, options: PutOptions): Promise<void>;
 
+  /** Write a stream whose final size is unknown, stopping above maxBytes. */
+  putBounded(
+    key: string,
+    body: ReadableStream<Uint8Array>,
+    options: { contentType?: string; maxBytes: number },
+  ): Promise<{ sizeBytes: number }>;
+
   /** Read the full object (bounded by callers to known-size objects). */
   get(key: string): Promise<Uint8Array | null>;
 
@@ -44,7 +58,7 @@ export interface Storage {
   head(key: string): Promise<StoredObjectInfo | null>;
 
   /** Open a streaming read. Returns null when the object does not exist. */
-  stream(key: string): Promise<ReadableStream<Uint8Array> | null>;
+  stream(key: string, range?: ByteRange): Promise<ReadableStream<Uint8Array> | null>;
 
   /**
    * Move `fromKey` to `toKey` atomically where the backend supports it
@@ -69,6 +83,21 @@ export interface Storage {
     partNumber: number,
     body: Uint8Array,
   ): Promise<{ etag: string }>;
+
+  /** Return server-visible parts so completion never trusts client ETags alone. */
+  listMultipartParts(
+    key: string,
+    uploadId: string,
+  ): Promise<Array<MultipartPart & { sizeBytes: number }>>;
+
+  /** Presign one S3 part upload; local disk returns null. */
+  presignUploadPart(
+    key: string,
+    uploadId: string,
+    partNumber: number,
+    sizeBytes: number,
+    expiresInSec?: number,
+  ): Promise<string | null>;
 
   /** Finalize an active multipart upload by assembling ordered parts into `key`. */
   completeMultipartUpload(

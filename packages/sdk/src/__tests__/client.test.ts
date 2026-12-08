@@ -128,9 +128,64 @@ describe("OpenContextClient", () => {
 
     expect(calls).toEqual([
       "POST https://app.test/api/uploads/multipart",
+      "POST https://app.test/api/uploads/upload-2/chunks/1/sign",
       "PUT https://app.test/api/uploads/upload-2/chunks/1",
+      "POST https://app.test/api/uploads/upload-2/chunks/2/sign",
       "PUT https://app.test/api/uploads/upload-2/chunks/2",
       "POST https://app.test/api/uploads/upload-2/complete",
+    ]);
+  });
+
+  it("uploads multipart parts directly to signed storage and confirms them", async () => {
+    const calls: Array<{ url: string; method: string; auth: string | null }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({
+        url,
+        method: init?.method ?? "GET",
+        auth: new Headers(init?.headers).get("Authorization"),
+      });
+      if (url.endsWith("/api/uploads/multipart")) {
+        return Response.json({
+          uploadId: "upload-s3",
+          chunkSizeBytes: 5,
+          totalParts: 1,
+          expiresAt: new Date().toISOString(),
+        });
+      }
+      if (url.endsWith("/chunks/1/sign")) {
+        return Response.json({ url: "https://storage.test/part-1", expiresInSec: 900 });
+      }
+      if (url === "https://storage.test/part-1") return new Response(null, { status: 200 });
+      if (url.endsWith("/chunks/1/confirm")) {
+        return Response.json({ partNumber: 1, etag: '"etag"', sizeBytes: 5 });
+      }
+      return Response.json({ id: "job-s3", status: "QUEUED" }, { status: 201 });
+    });
+    const client = new OpenContextClient({
+      baseUrl: "https://app.test",
+      apiKey: key,
+      fetch: fetchMock as typeof fetch,
+      multipartThresholdBytes: 1,
+    });
+    await client.uploadFile(new Blob(["abcde"], { type: "video/mp4" }), {
+      filename: "direct.mp4",
+    });
+    expect(calls).toEqual([
+      expect.objectContaining({ method: "POST", url: "https://app.test/api/uploads/multipart" }),
+      expect.objectContaining({
+        method: "POST",
+        url: "https://app.test/api/uploads/upload-s3/chunks/1/sign",
+      }),
+      { url: "https://storage.test/part-1", method: "PUT", auth: null },
+      expect.objectContaining({
+        method: "POST",
+        url: "https://app.test/api/uploads/upload-s3/chunks/1/confirm",
+      }),
+      expect.objectContaining({
+        method: "POST",
+        url: "https://app.test/api/uploads/upload-s3/complete",
+      }),
     ]);
   });
 

@@ -14,6 +14,34 @@ import {
 
 export const runtime = "nodejs";
 
+async function readBoundedChunk(request: Request, maxBytes: number): Promise<Uint8Array | null> {
+  if (!request.body) return new Uint8Array();
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
 type RouteContext = { params: Promise<{ id: string; partNumber: string }> };
 
 /** PUT /api/uploads/[id]/chunks/[partNumber] — upload one numbered chunk. */
@@ -60,8 +88,8 @@ export async function PUT(
       }
     }
 
-    const buffer = await request.arrayBuffer();
-    if (buffer.byteLength > MAX_MULTIPART_CHUNK_BYTES) {
+    const bytes = await readBoundedChunk(request, MAX_MULTIPART_CHUNK_BYTES);
+    if (!bytes) {
       return errorResponse("FILE_TOO_LARGE", "Uploaded part exceeds maximum chunk size");
     }
 
@@ -69,7 +97,7 @@ export async function PUT(
       id,
       authState.userId,
       partNumber,
-      new Uint8Array(buffer),
+      bytes,
     );
     switch (result.kind) {
       case "NOT_FOUND":

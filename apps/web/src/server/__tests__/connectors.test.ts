@@ -285,6 +285,24 @@ describe("GitHub connector exports", () => {
       ),
     ).toBeNull();
   });
+
+  it("aborts oversized provider responses before buffering them as JSON", async () => {
+    const { owner, job, workspaceId } = await setupTeamJob();
+    await upsertWorkspaceConnector(workspaceId, owner.id, {
+      provider: "GITHUB",
+      repo: "acme/checkout",
+      token: GITHUB_TOKEN,
+    });
+    const oversized = new Blob([new Uint8Array(300 * 1024)]).stream();
+    const fetchMock = vi.fn(async () => new Response(oversized, { status: 201 }));
+    const result = await exportJobToGithub(
+      job.id,
+      owner.id,
+      { action: "create_issue" },
+      fetchMock as unknown as ConnectorFetch,
+    );
+    expect(result).toMatchObject({ kind: "PROVIDER_ERROR" });
+  });
 });
 
 describe("Linear connector exports", () => {

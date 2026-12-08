@@ -107,10 +107,55 @@ def test_large_upload_sends_numbered_chunks(tmp_path: Path) -> None:
     assert result["id"] == "job-2"
     assert calls == [
         "POST /api/uploads/multipart",
+        "POST /api/uploads/upload-2/chunks/1/sign",
         "PUT /api/uploads/upload-2/chunks/1",
+        "POST /api/uploads/upload-2/chunks/2/sign",
         "PUT /api/uploads/upload-2/chunks/2",
         "POST /api/uploads/upload-2/complete",
     ]
+
+
+def test_large_upload_uses_direct_signed_part_and_confirm(tmp_path: Path) -> None:
+    media = tmp_path / "direct.mp4"
+    media.write_bytes(b"abcde")
+    calls: list[tuple[str, str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(
+            (str(request.url), request.method, request.headers.get("authorization"))
+        )
+        if request.url.path == "/api/uploads/multipart":
+            return httpx.Response(
+                201,
+                json={
+                    "uploadId": "upload-s3",
+                    "chunkSizeBytes": 5,
+                    "totalParts": 1,
+                    "expiresAt": "2026-11-29T12:00:00Z",
+                },
+            )
+        if request.url.path.endswith("/chunks/1/sign"):
+            return httpx.Response(
+                200, json={"url": "https://storage.test/part-1", "expiresInSec": 900}
+            )
+        if str(request.url) == "https://storage.test/part-1":
+            return httpx.Response(200)
+        if request.url.path.endswith("/chunks/1/confirm"):
+            return httpx.Response(
+                200, json={"partNumber": 1, "etag": '"etag"', "sizeBytes": 5}
+            )
+        return httpx.Response(201, json={"id": "job-s3", "status": "QUEUED"})
+
+    with _client(handler) as client:
+        result = client.upload_file(media, multipart_threshold=1, chunk_size=5)
+
+    assert result["id"] == "job-s3"
+    assert calls[2] == ("https://storage.test/part-1", "PUT", None)
+    assert calls[3] == (
+        "https://app.test/api/uploads/upload-s3/chunks/1/confirm",
+        "POST",
+        f"Bearer {API_KEY}",
+    )
 
 
 def test_cloud_cli_submits_url_and_waits_without_printing_key(monkeypatch, capsys) -> None:

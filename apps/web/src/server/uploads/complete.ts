@@ -128,6 +128,13 @@ export async function completeUpload(
         intent.multipartUploadId,
         parts.map((part) => ({ partNumber: part.partNumber, etag: part.etag })),
       );
+      // Persist the finalized state before any unrelated DB/storage work. A
+      // retry can then verify the object without calling CompleteMultipartUpload
+      // a second time with an upload id that storage has already consumed.
+      await prisma.uploadIntent.updateMany({
+        where: { id: intent.id, multipartUploadId: intent.multipartUploadId },
+        data: { multipartUploadId: null },
+      });
     } catch (error) {
       await releaseUploadClaims([intent.id]).catch(() => undefined);
       throw error;

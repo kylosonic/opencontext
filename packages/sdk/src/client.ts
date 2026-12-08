@@ -167,16 +167,40 @@ export class OpenContextClient {
       for (let index = 0; index < intent.totalParts; index += 1) {
         const start = index * chunkSize;
         const chunk = file.slice(start, Math.min(file.size, start + chunkSize));
-        await this.request(
-          `/api/uploads/${encodeURIComponent(intent.uploadId)}/chunks/${index + 1}`,
-          {
+        const partNumber = index + 1;
+        const signed = await this.request<{ url: string | null }>(
+          `/api/uploads/${encodeURIComponent(intent.uploadId)}/chunks/${partNumber}/sign`,
+          { method: "POST", signal: options.signal },
+        );
+        if (signed.url) {
+          const upload = await this.fetchImpl(signed.url, {
             method: "PUT",
-            headers: { "Content-Type": "application/octet-stream" },
             body: chunk,
             signal: options.signal,
-          },
-          false,
-        );
+          });
+          if (!upload.ok) {
+            throw new OpenContextError(
+              upload.status,
+              "UPLOAD_FAILED",
+              `Multipart storage upload failed (${upload.status})`,
+            );
+          }
+          await this.request(
+            `/api/uploads/${encodeURIComponent(intent.uploadId)}/chunks/${partNumber}/confirm`,
+            { method: "POST", signal: options.signal },
+          );
+        } else {
+          await this.request(
+            `/api/uploads/${encodeURIComponent(intent.uploadId)}/chunks/${partNumber}`,
+            {
+              method: "PUT",
+              headers: { "Content-Type": "application/octet-stream" },
+              body: chunk,
+              signal: options.signal,
+            },
+            false,
+          );
+        }
       }
     } else {
       await this.uploadTarget(intent, file, options.signal);

@@ -15,6 +15,7 @@ export {
   type CompleteUploadResult,
 } from "./complete";
 export {
+  confirmUploadChunk,
   createMultipartUploadIntent,
   DEFAULT_MULTIPART_CHUNK_BYTES,
   getUploadStatus,
@@ -23,6 +24,7 @@ export {
   MIN_LOCAL_CHUNK_BYTES,
   MIN_S3_CHUNK_BYTES,
   parseUploadedParts,
+  presignUploadChunk,
   resolveChunkSizeBytes,
   storeUploadChunk,
   type CreateMultipartUploadInput,

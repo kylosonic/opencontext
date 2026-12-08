@@ -62,6 +62,7 @@ export async function GET(
     const response = await buildSourceStreamResponse(asset, {
       includeContentLength: wantsDownload,
       pdfFilenameDisposition: !wantsDownload,
+      rangeHeader: request.headers.get("range"),
       ...(wantsDownload
         ? {
             downloadFilename: sanitizeDownloadFilename(
