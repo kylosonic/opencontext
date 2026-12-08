@@ -23,7 +23,9 @@ RUN --mount=type=cache,target=/root/.npm \
 FROM dependencies AS builder
 ENV DATABASE_URL=postgresql://opencontext:opencontext@db:5432/opencontext?schema=public
 COPY . .
-RUN AUTH_SECRET=opencontext-build-only-auth-secret-not-for-runtime npm run build --workspace web
+RUN NEXT_OUTPUT_STANDALONE=1 \
+    AUTH_SECRET=opencontext-build-only-auth-secret-not-for-runtime \
+    npm run build --workspace web
 
 FROM base AS production-dependencies
 COPY package.json package-lock.json ./

@@ -19,9 +19,7 @@ export default defineConfig({
     command:
       "node -e \"const fs=require('node:fs'); fs.rmSync('prisma/e2e.db',{force:true}); fs.writeFileSync('prisma/e2e.db',new Uint8Array())\" && " +
       "node ../../scripts/prisma-generate.mjs && " +
-      "npx prisma migrate deploy --config prisma.config.ts && " +
-      "node -e \"const fs=require('node:fs'); const root='.next/standalone/apps/web'; fs.rmSync(root+'/.next/static',{recursive:true,force:true}); fs.cpSync('.next/static',root+'/.next/static',{recursive:true}); if(fs.existsSync('public')) { fs.rmSync(root+'/public',{recursive:true,force:true}); fs.cpSync('public',root+'/public',{recursive:true}); }\" && " +
-      "node .next/standalone/apps/web/server.js",
+      "npx prisma migrate deploy --config prisma.config.ts && npm run start",
     url: "http://127.0.0.1:3100/api/health/ready",
     reuseExistingServer: !process.env.CI,
     timeout: 180_000,

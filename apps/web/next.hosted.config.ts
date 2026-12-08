@@ -5,11 +5,13 @@ import { buildSecurityHeaders } from "./src/server/security/security-headers";
 
 const appRoot = path.dirname(fileURLToPath(import.meta.url));
 const hostedDbClient = path.join(appRoot, "src/server/db/prisma.hosted.ts");
+const standaloneOutput = process.env.NEXT_OUTPUT_STANDALONE === "1";
 
 const nextConfig: NextConfig = {
   agentRules: false,
+  allowedDevOrigins: ["127.0.0.1", "localhost"],
   poweredByHeader: false,
-  output: "standalone" as const,
+  ...(standaloneOutput ? { output: "standalone" as const } : {}),
   typescript: {
     tsconfigPath: "tsconfig.hosted.json",
   },

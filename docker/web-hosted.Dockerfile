@@ -28,7 +28,9 @@ RUN --mount=type=cache,target=/root/.npm \
 FROM dependencies AS builder
 COPY . .
 RUN node --input-type=module -e "import fs from 'node:fs'; fs.copyFileSync('apps/web/next.config.ts', 'apps/web/next.standard.config.ts'); fs.copyFileSync('apps/web/next.hosted.config.ts', 'apps/web/next.config.ts')"
-RUN AUTH_SECRET=opencontext-build-only-auth-secret-not-for-runtime npm run build --workspace web
+RUN NEXT_OUTPUT_STANDALONE=1 \
+    AUTH_SECRET=opencontext-build-only-auth-secret-not-for-runtime \
+    npm run build --workspace web
 
 FROM base AS production-dependencies
 COPY package.json package-lock.json ./
