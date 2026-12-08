@@ -10,7 +10,9 @@ WORKDIR /app
 # identical to hosted and local builds.
 COPY --from=python-runtime /usr/local /usr/local
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
       ffmpeg \
       ca-certificates \
     && rm -rf /var/lib/apt/lists/*
@@ -37,6 +39,7 @@ COPY workers/processor/src ./src
 
 RUN --mount=type=cache,target=/root/.cache/pip \
     python3.13 -m pip install ".[local]" \
+    && python3.13 -m pip uninstall -y pip setuptools \
     && chown -R worker:worker /app
 
 USER worker

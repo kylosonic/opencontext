@@ -10,7 +10,10 @@ ENV PYTHONUNBUFFERED=1 \
     TMPDIR=/tmp \
     XDG_CACHE_HOME=/tmp/.cache \
     OPENCONTEXT_SKIP_DOTENV=1
-RUN mkdir -p /models \
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /models \
     && groupadd --system --gid 10001 worker \
     && useradd --system --uid 10001 --gid worker --home-dir /home/worker worker \
     && mkdir -p /home/worker \
@@ -22,6 +25,7 @@ COPY workers/processor/pyproject.toml workers/processor/README.md workers/proces
 COPY workers/processor/src ./src
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install ".[local]" \
+    && python -m pip uninstall -y pip setuptools \
     && chown -R worker:worker /app
 RUN ln -s /app /home/worker/app
 
