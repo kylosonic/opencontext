@@ -78,7 +78,7 @@ export function storageProvider(env: EnvRecord = process.env): "local" | "s3" {
 
 /** Database connection string. Dev default is a local SQLite file. */
 export function databaseUrl(): string {
-  return getEnv("DATABASE_URL", "file:./dev.db") ?? "file:./dev.db";
+  return getEnv("DATABASE_URL", "file:./prisma/dev.db") ?? "file:./prisma/dev.db";
 }
 
 export function databaseConnectionKind(
@@ -355,55 +355,6 @@ export function devAuthEnabled(): boolean {
 
 export function devAuthEmail(): string {
   return getEnv("DEV_AUTH_EMAIL", "local@opencontext.dev") ?? "local@opencontext.dev";
-}
-
-export interface HttpProviderConfig {
-  provider: string;
-  baseUrl?: string;
-  apiKey?: string;
-  model?: string;
-}
-
-/**
- * Vision provider selection (blueprint §4 ANALYZING).
- * VISION_PROVIDER ∈ { openai_compatible, ollama, none }.
- */
-export function visionProvider(): HttpProviderConfig {
-  const provider = getEnv("VISION_PROVIDER", "none") ?? "none";
-  return {
-    provider,
-    baseUrl: getEnv("VISION_BASE_URL"),
-    apiKey: getEnv("VISION_API_KEY"),
-    model: getEnv("VISION_MODEL"),
-  };
-}
-
-/**
- * Transcription provider selection (blueprint §4 TRANSCRIBING).
- * TRANSCRIPTION_PROVIDER ∈ { openai_compatible, faster_whisper, none }.
- */
-export function transcriptionProvider(): HttpProviderConfig {
-  const provider = getEnv("TRANSCRIPTION_PROVIDER", "none") ?? "none";
-  return {
-    provider,
-    baseUrl: getEnv("TRANSCRIPTION_BASE_URL"),
-    apiKey: getEnv("TRANSCRIPTION_API_KEY"),
-    model: getEnv("TRANSCRIPTION_MODEL"),
-  };
-}
-
-/**
- * Text provider selection (blueprint §4 GENERATING_CONTEXT, optional
- * refinement; template fallback when absent).
- */
-export function textProvider(): HttpProviderConfig {
-  const provider = getEnv("TEXT_PROVIDER", "none") ?? "none";
-  return {
-    provider,
-    baseUrl: getEnv("TEXT_BASE_URL"),
-    apiKey: getEnv("TEXT_API_KEY"),
-    model: getEnv("TEXT_MODEL"),
-  };
 }
 
 /** Public base URL of this deployment (used to build worker media URIs). */

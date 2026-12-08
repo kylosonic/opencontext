@@ -17,17 +17,18 @@ kill_timeout = "180s"
   HOME = "/tmp"
   TMPDIR = "/tmp"
   XDG_CACHE_HOME = "/tmp/.cache"
-  TRANSCRIPTION_PROVIDER = "faster_whisper"
-  TRANSCRIPTION_MODEL = "base"
-  VISION_PROVIDER = "openai_compatible"
-  VISION_MODEL = "hy4-flash-free"
-  VISION_FALLBACK_MODELS = "glm-5.3-flash"
   VISION_REQUEST_INTERVAL_SECONDS = "5"
   VISION_CONCURRENCY = "1"
   VISION_MAX_FRAMES = "60"
-  OCR_PROVIDER = "vision"
-  TEXT_PROVIDER = "template"
-  OPENAI_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
+  FRAME_SAMPLING_MODE = "hybrid"
+  SCENE_CHANGE_THRESHOLD = "0.25"
+
+# Provider selection is intentionally host-configurable. Set these as Fly
+# secrets/environment values without rebuilding the image, for example:
+#   fly secrets set TRANSCRIPTION_PROVIDER=faster_whisper \
+#     VISION_PROVIDER=openai_compatible VISION_MODEL=your-image-model \
+#     OPENAI_BASE_URL=https://provider.example/v1 OPENAI_API_KEY=...
+# The worker has safe code defaults, and a host value always overrides them.
 
 [mounts]
   source = "opencontext_models"

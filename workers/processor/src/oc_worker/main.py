@@ -24,6 +24,7 @@ from oc_worker.providers import build_ocr, build_text, build_transcription, buil
 
 IDLE_POLL_SECONDS = 3
 HEARTBEAT_SECONDS = 30
+HEALTHCHECK_FILE = Path("/tmp/oc-worker-health")
 SHUTDOWN_POLL_SECONDS = 0.05
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 
@@ -253,6 +254,15 @@ def _heartbeat_loop(
     """Report idle-worker liveness without extending any job's claim lease."""
     started.set()
     while True:
+        try:
+            HEALTHCHECK_FILE.parent.mkdir(parents=True, exist_ok=True)
+            HEALTHCHECK_FILE.touch(exist_ok=True)
+        except OSError as exc:
+            log.warning(
+                "worker=%s status=healthcheck_write_error error=%s",
+                settings.worker_id,
+                exc,
+            )
         try:
             if stopper.stop_event.is_set():
                 return

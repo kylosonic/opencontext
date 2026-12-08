@@ -165,7 +165,7 @@ the worker. Provider settings are read from the worker process environment.
   `FRAME_DEDUP_HASH_DISTANCE`, `FRAME_DEDUP_PIXEL_RMS`, and
   `FRAME_DEDUP_TILE_RMS` only from measured
   evidence-loss results; see
-  [the benchmark](../../docs/performance/frame-dedup-2026-11-26.md).
+  [the benchmark](https://github.com/kylosonic/opencontext/blob/main/docs/performance/frame-dedup-2026-11-26.md).
 - `OCR_PROVIDER=tesseract` extracts text independently with the local
   Tesseract binary. `OCR_PROVIDER=vision` keeps the compatibility behavior of
   deriving OCR rows from the vision provider's `visibleText`.

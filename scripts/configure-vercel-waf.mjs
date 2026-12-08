@@ -119,7 +119,8 @@ function mergedConfig(current = {}) {
 function endpoint(projectId) {
   const url = new URL("https://api.vercel.com/v1/security/firewall/config");
   url.searchParams.set("projectId", projectId);
-  if (process.env.VERCEL_TEAM_ID) url.searchParams.set("teamId", process.env.VERCEL_TEAM_ID);
+  const teamId = process.env.VERCEL_TEAM_ID || process.env.VERCEL_ORG_ID;
+  if (teamId) url.searchParams.set("teamId", teamId);
   if (process.env.VERCEL_TEAM_SLUG) url.searchParams.set("slug", process.env.VERCEL_TEAM_SLUG);
   return url;
 }

@@ -28,5 +28,5 @@ RUN ln -s /app /home/worker/app
 USER worker
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
-    CMD python -c "from pathlib import Path; cmd=Path('/proc/1/cmdline').read_bytes(); assert b'oc_worker.main' in cmd"
+    CMD python -c "from pathlib import Path; import time; p=Path('/tmp/oc-worker-health'); raise SystemExit(0 if p.is_file() and time.time() - p.stat().st_mtime <= 90 else 1)"
 CMD ["python", "-m", "oc_worker.main"]

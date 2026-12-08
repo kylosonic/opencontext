@@ -20,7 +20,7 @@ permissions:
 
 concurrency:
   group: deploy-verify-${{ github.event.deployment.environment || 'manual' }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   smoke:
@@ -38,19 +38,21 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 24
-          cache: npm
 
       - name: Run post-deploy smoke checks
         id: smoke
         env:
           INPUT_TARGET_URL: ${{ inputs.target_url }}
-          VAR_TARGET_URL: ${{ vars.WORKER_API_URL }}
           DEPLOY_TARGET_URL: ${{ github.event.deployment_status.environment_url }}
           OPS_API_TOKEN: ${{ secrets.OPS_API_TOKEN }}
           ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
           ALERT_WEBHOOK_SECRET: ${{ secrets.ALERT_WEBHOOK_SECRET }}
         run: |
-          target="${INPUT_TARGET_URL:-${VAR_TARGET_URL:-$DEPLOY_TARGET_URL}}"
+          # A workflow_dispatch may target any environment explicitly. An
+          # automatic deployment_status run must verify the URL emitted by that
+          # deployment; falling back to WORKER_API_URL can certify a rolled-back
+          # alias or an unrelated worker service.
+          target="${INPUT_TARGET_URL:-$DEPLOY_TARGET_URL}"
           target="${target%"${target##*[![:space:]]}"}"
           target="${target#"${target%%[![:space:]]*}"}"
           if [ -z "$target" ]; then

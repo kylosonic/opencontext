@@ -23,15 +23,20 @@ test("GitHub worker relay stays free and continuously staffed on schedule", asyn
     /group: opencontext-worker\s+cancel-in-progress: false/,
   );
   assert.match(workflow, /cancel-in-progress: false/);
-  assert.match(workflow, /cache: pip/);
-  assert.match(workflow, /cache-dependency-path: workers\/processor\/pyproject\.toml/);
+  assert.match(workflow, /actions\/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9/);
+  assert.match(workflow, /hashFiles\('workers\/processor\/uv\.lock'\)/);
+  assert.match(workflow, /uv sync --frozen --extra local/);
+  assert.match(workflow, /FRAME_SAMPLING_MODE: hybrid/);
   assert.match(workflow, /ALLOW_PRIVATE_ACTIONS_MINUTES/);
   assert.match(workflow, /visibility.*!=.*public/);
   assert.match(workflow, /CONTINUOUS_RELAY:.*github\.event_name != 'workflow_dispatch'/);
   assert.match(
     workflow,
-    /if \[ "\$CONTINUOUS_RELAY" = "1" \]; then\s+python -m oc_worker\.main --drain-seconds 900\s+else\s+python -m oc_worker\.main --drain-seconds 900 --exit-on-idle/s,
+    /if \[ "\$CONTINUOUS_RELAY" = "1" \]; then\s+uv run --frozen python -m oc_worker\.main --drain-seconds 1140\s+else\s+uv run --frozen python -m oc_worker\.main --drain-seconds 1140 --exit-on-idle/s,
   );
+  assert.match(workflow, /needs: guard/);
+  assert.match(workflow, /Fast operations checks/);
+  assert.match(workflow, /while \[\[ "\$base_url" == \*\/ \]\]; do base_url="\$\{base_url%\/\}"; done/);
 });
 
 test("Render worker blueprint keeps the persistent drain contract", async () => {
@@ -60,4 +65,12 @@ test("Render worker blueprint keeps the persistent drain contract", async () => 
   ]) {
     assert.ok(envKeys.has(key), `render.yaml is missing ${key}`);
   }
+  assert.equal(
+    worker.envVars.find((entry) => entry.key === "VISION_PROVIDER")?.sync,
+    false,
+  );
+  assert.equal(
+    worker.envVars.find((entry) => entry.key === "FRAME_SAMPLING_MODE")?.value,
+    "hybrid",
+  );
 });

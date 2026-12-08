@@ -248,15 +248,18 @@ opencontext analyze reference.pdf --out pdf.md --json pdf.json
 opencontext cloud submit video.mp4 --api-key "$OPENCONTEXT_API_KEY" --wait
 ```
 
-The Python package is published as `opencontext-video==0.1.3`. The TypeScript
-contracts are available as `@kylosonic/opencontext-schemas@0.1.3` with ESM and
-declarations. See
+The currently published Python package is `opencontext-video==0.1.3`, and the
+TypeScript contracts are available as `@kylosonic/opencontext-schemas@0.1.3`
+with ESM and declarations. The repository prepares the `0.1.4` source release;
+do not install a `0.1.4` artifact until the protected release workflow has
+published it. See
 [docs/installable-packages.md](docs/installable-packages.md) and
 [docs/releasing.md](docs/releasing.md).
 
-The fetch-based API client is available as
-`@kylosonic/opencontext-sdk@0.1.3` and supports URL imports, direct and
-multipart uploads, SSE waiting with polling fallback, and Markdown/JSON exports.
+The fetch-based API client is included in the `0.1.4` source release and
+supports URL imports, direct and multipart uploads, SSE waiting with polling
+fallback, and Markdown/JSON exports. It is not yet published at `0.1.3`; the
+release notes will name the exact SDK version only after registry publication.
 
 Coding agents can use the local MCP server or generate a repository-aware brief
 from an existing result. See

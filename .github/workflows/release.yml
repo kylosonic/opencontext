@@ -130,7 +130,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -202,6 +201,7 @@ jobs:
             exit 0
           fi
           version="${TAG#v}"
+          owner="${OWNER,,}"
           printf '%s\n' \
             "### Published Packages & Container Images" \
             "" \
@@ -209,9 +209,9 @@ jobs:
             "- **TypeScript Schemas (\`@kylosonic/opencontext-schemas\`):** \`npm install @kylosonic/opencontext-schemas@${version}\` ([npm](https://www.npmjs.com/package/@kylosonic/opencontext-schemas/v/${version}))" \
             "- **TypeScript SDK (\`@kylosonic/opencontext-sdk\`):** \`npm install @kylosonic/opencontext-sdk@${version}\` ([npm](https://www.npmjs.com/package/@kylosonic/opencontext-sdk/v/${version}))" \
             "- **GitHub Action:** \`uses: kylosonic/opencontext@${TAG}\`" \
-            "- **Web Hosted Image:** \`ghcr.io/${OWNER}/opencontext-web:${version}\`" \
-            "- **Worker Hosted Image:** \`ghcr.io/${OWNER}/opencontext-worker:${version}\`" \
-            "- **Worker CLI Image:** \`ghcr.io/${OWNER}/opencontext-worker-cli:${version}\`" \
+            "- **Web Hosted Image:** \`ghcr.io/${owner}/opencontext-web:${version}\`" \
+            "- **Worker Hosted Image:** \`ghcr.io/${owner}/opencontext-worker:${version}\`" \
+            "- **Worker CLI Image:** \`ghcr.io/${owner}/opencontext-worker-cli:${version}\`" \
             > /tmp/release-notes.md
           gh release create "$TAG" \
             --verify-tag \
@@ -241,6 +241,13 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 24
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install and inspect published packages
         shell: bash

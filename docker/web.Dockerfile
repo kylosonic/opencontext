@@ -10,16 +10,17 @@ COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/package.json
 COPY packages/config/package.json packages/config/package.json
 COPY packages/schemas/package.json packages/schemas/package.json
+COPY packages/sdk/package.json packages/sdk/package.json
 COPY apps/web/prisma apps/web/prisma
 COPY apps/web/prisma.config.ts apps/web/prisma.config.ts
 COPY scripts/prisma-generate.mjs scripts/prisma-schema.mjs scripts/
 ENV DATABASE_URL=file:./prisma/dev.db
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
 
 FROM dependencies AS builder
 ENV DATABASE_URL=postgresql://opencontext:opencontext@db:5432/opencontext?schema=public
 COPY . .
-RUN npm run prisma:generate:postgres --workspace web
 RUN AUTH_SECRET=opencontext-build-only-auth-secret-not-for-runtime npm run build --workspace web
 
 FROM base AS production-dependencies
@@ -27,7 +28,9 @@ COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/package.json
 COPY packages/config/package.json packages/config/package.json
 COPY packages/schemas/package.json packages/schemas/package.json
-RUN npm ci --omit=dev --ignore-scripts
+COPY packages/sdk/package.json packages/sdk/package.json
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --omit=dev --ignore-scripts --prefer-offline --no-audit --no-fund
 
 FROM base AS runner
 ENV NODE_ENV=production \

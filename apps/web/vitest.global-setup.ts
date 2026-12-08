@@ -27,12 +27,17 @@ function generatedDatasourceProvider(): string | null {
  */
 export default function globalSetup() {
   const dirname = path.dirname(fileURLToPath(import.meta.url));
+  const externalDatabaseUrl = process.env.OPENCONTEXT_TEST_DATABASE_URL?.trim();
   const databasePath = path.join(dirname, "prisma", "test.db");
-  rmSync(databasePath, { force: true });
-  writeFileSync(databasePath, new Uint8Array());
-  const databaseUrl = `file:${databasePath.replaceAll("\\", "/")}`;
+  if (!externalDatabaseUrl) {
+    rmSync(databasePath, { force: true });
+    writeFileSync(databasePath, new Uint8Array());
+  }
+  const databaseUrl =
+    externalDatabaseUrl || `file:${databasePath.replaceAll("\\", "/")}`;
+  const postgres = /^postgres(?:ql)?:\/\//i.test(databaseUrl);
   try {
-    if (generatedDatasourceProvider() !== "sqlite") {
+    if (generatedDatasourceProvider() !== (postgres ? "postgresql" : "sqlite")) {
       execSync("node ../../scripts/prisma-generate.mjs", {
         cwd: dirname,
         env: { ...process.env, DATABASE_URL: databaseUrl },
@@ -41,13 +46,18 @@ export default function globalSetup() {
         windowsHide: true,
       });
     }
-    execSync("npx prisma migrate deploy --config prisma.config.ts", {
+    execSync(
+      `npx prisma migrate deploy --config ${
+        postgres ? "prisma.postgres.config.ts" : "prisma.config.ts"
+      }`,
+      {
       cwd: dirname,
       env: { ...process.env, DATABASE_URL: databaseUrl },
       stdio: "pipe",
       encoding: "utf8",
       windowsHide: true,
-    });
+      },
+    );
   } catch (error) {
     const output =
       (error as { stdout?: string; stderr?: string }).stdout ??

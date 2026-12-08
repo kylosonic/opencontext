@@ -8,11 +8,14 @@ about the current Vercel deployment or future releases.
 ## Verified in the repository
 
 - Web lint, typecheck, production build, and the complete local suite pass. The
-  local web suite reports 283 passed plus two env-gated skips
+  local web suite reports 396 passed plus two env-gated skips
   (`storage.s3.integration.test.ts` and `url-import.e2e.test.ts`); CI runs the
-  S3 integration against S3Mock. Shared config contributes ten passing tests
-  and the contract suite contributes 28.
-- Worker Ruff and all 404 local tests pass, with four environment-dependent
+  S3 integration against S3Mock and runs core database/search/queue/API suites
+  against PostgreSQL. Shared config contributes twelve passing tests, the
+  contract suite contributes 28, the TypeScript SDK contributes 14, and a
+  four-test Playwright browser suite covers sign-in headers, upload, live
+  events, screen-recording policy, and search deep links.
+- Worker Ruff and all 424 local tests pass, with four environment-dependent
   skips (`test_audio_e2e.py`, `test_ocr_providers.py`,
   `test_opencode_audio_smoke.py`, and `test_opencode_vision_smoke.py`). Real
   Tesseract and OpenCode Go vision/audio smoke tests run when their binaries or
@@ -177,8 +180,9 @@ about the current Vercel deployment or future releases.
   ZAP baseline workflow completed successfully on 2026-11-25 against its
   ephemeral synthetic-data staging stack. These are automated checks and do not
   replace independent penetration testing.
-- `render.yaml` defines a persistent worker with a durable model cache and
-  graceful shutdown. It is a deployment blueprint; live-host evidence is still
+- `render.yaml` and `fly.toml` define persistent workers with durable model
+  caches, graceful shutdown, host-overridable providers, and hybrid sampling.
+  They remain deployment blueprints; live-host restart evidence is still
   pending.
 - The production and full `npm audit` reports currently contain zero known
   vulnerabilities, including development tooling.
@@ -274,7 +278,10 @@ the non-root worker container and the Compose upload-to-export flow.
   broadly optimal.
 - `opencontext-video==0.1.3` is published on PyPI and
   `@kylosonic/opencontext-schemas@0.1.3` is published on npm. Both use Trusted
-  Publishing through their protected release workflows.
+  Publishing through their protected release workflows. The repository source
+  is `0.1.4`; its Python/schema artifacts and first
+  `@kylosonic/opencontext-sdk` artifact remain unpublished until the protected
+  release environments are approved and `release-verify` succeeds.
 - `npm audit` reports zero known vulnerabilities at the time of verification;
   dependency advisories must still be rechecked on every release.
 - No sustained high-traffic tuning run or independent human penetration test

@@ -6,6 +6,7 @@ import {
   authOidcConfigured,
   authSecret,
   configuredAuthProviders,
+  databaseUrl,
   deploymentEnvironment,
   devAuthEnabled,
   storageProvider,
@@ -43,6 +44,16 @@ describe("storage selection", () => {
       /STORAGE_PROVIDER/,
     );
     expect(storageProvider({ STORAGE_PROVIDER: " S3 " })).toBe("s3");
+  });
+});
+
+describe("database defaults", () => {
+  it("resolves the local default from the web workspace", () => {
+    vi.stubEnv("DATABASE_URL", "");
+    expect(databaseUrl()).toBe("file:./prisma/dev.db");
+
+    vi.stubEnv("DATABASE_URL", "file:./prisma/custom.db");
+    expect(databaseUrl()).toBe("file:./prisma/custom.db");
   });
 });
 

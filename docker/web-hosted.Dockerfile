@@ -11,6 +11,7 @@ COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/package.json
 COPY packages/config/package.json packages/config/package.json
 COPY packages/schemas/package.json packages/schemas/package.json
+COPY packages/sdk/package.json packages/sdk/package.json
 COPY apps/web/prisma apps/web/prisma
 COPY apps/web/prisma.config.ts apps/web/prisma.config.ts
 COPY docker/hosted-sqlite-types.d.ts apps/web/hosted-sqlite-types.d.ts
@@ -19,11 +20,11 @@ RUN mkdir -p apps/web/prisma
 COPY apps/web/prisma/postgres apps/web/prisma/postgres
 COPY apps/web/prisma.postgres.config.ts apps/web/prisma.postgres.config.ts
 ENV DATABASE_URL=postgresql://opencontext:opencontext@db:5432/opencontext?schema=public
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
 
 FROM dependencies AS builder
 COPY . .
-RUN npm run prisma:generate:postgres --workspace web
 RUN node --input-type=module -e "import fs from 'node:fs'; fs.copyFileSync('apps/web/next.config.ts', 'apps/web/next.standard.config.ts'); fs.copyFileSync('apps/web/next.hosted.config.ts', 'apps/web/next.config.ts')"
 RUN AUTH_SECRET=opencontext-build-only-auth-secret-not-for-runtime npm run build --workspace web
 
@@ -32,7 +33,9 @@ COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/package.json
 COPY packages/config/package.json packages/config/package.json
 COPY packages/schemas/package.json packages/schemas/package.json
-RUN npm ci --omit=dev --ignore-scripts \
+COPY packages/sdk/package.json packages/sdk/package.json
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --omit=dev --ignore-scripts --prefer-offline --no-audit --no-fund \
   && rm -rf node_modules/@prisma/adapter-better-sqlite3 node_modules/better-sqlite3
 
 FROM base AS runner
