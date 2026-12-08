@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       target_url:
-        description: Optional base URL to verify (defaults to vars.WORKER_API_URL or deployment environment_url)
+        description: Optional base URL to verify (defaults to the deployment URL, with Vercel SSO fallback)
         required: false
         type: string
       rollback_dry_run:
@@ -43,18 +43,22 @@ jobs:
         id: smoke
         env:
           INPUT_TARGET_URL: ${{ inputs.target_url }}
-          DEPLOY_TARGET_URL: ${{ github.event.deployment_status.environment_url }}
+          DIRECT_TARGET_URL: ${{ github.event.deployment_status.environment_url }}
+          FALLBACK_TARGET_URL: ${{ vars.WORKER_API_URL }}
           OPS_API_TOKEN: ${{ secrets.OPS_API_TOKEN }}
           ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
           ALERT_WEBHOOK_SECRET: ${{ secrets.ALERT_WEBHOOK_SECRET }}
         run: |
-          # A workflow_dispatch may target any environment explicitly. An
-          # automatic deployment_status run must verify the URL emitted by that
-          # deployment; falling back to WORKER_API_URL can certify a rolled-back
-          # alias or an unrelated worker service.
-          target="${INPUT_TARGET_URL:-$DEPLOY_TARGET_URL}"
-          target="${target%"${target##*[![:space:]]}"}"
-          target="${target#"${target%%[![:space:]]*}"}"
+          # Manual dispatches honor their explicit URL. Automatic runs prefer
+          # the immutable deployment URL and fall back only when Vercel
+          # positively identifies its Deployment Protection SSO redirect.
+          if [ -n "${INPUT_TARGET_URL:-}" ]; then
+            target="$INPUT_TARGET_URL"
+          else
+            target="$(node scripts/deploy-target.mjs \
+              --direct "$DIRECT_TARGET_URL" \
+              --fallback "$FALLBACK_TARGET_URL")"
+          fi
           if [ -z "$target" ]; then
             echo "::error::Could not resolve deployment target URL."
             exit 1
