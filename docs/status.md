@@ -1,6 +1,6 @@
 # Project Status
 
-Last verified: 2026-11-29
+Last verified: 2026-12-09
 
 This page describes the repository and verification evidence, not a guarantee
 about the current Vercel deployment or future releases.
@@ -186,6 +186,10 @@ about the current Vercel deployment or future releases.
   pending.
 - The production and full `npm audit` reports currently contain zero known
   vulnerabilities, including development tooling.
+- The hosted web, hosted worker, and packaged CLI images pass Trivy scans for
+  fixed HIGH and CRITICAL OS/language vulnerabilities. Build-only npm and pip
+  package managers are removed from the production runtime images to keep
+  their bundled dependency trees out of the deployed attack surface.
 - Next.js uses the current `proxy.ts` request interception convention.
 - Docker Compose was verified locally with PostgreSQL, web, and worker images;
   generated audio and video completed all five stages at 100%, producing
