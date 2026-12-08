@@ -85,6 +85,10 @@ pass before merging. After a Production Vercel deployment succeeds,
 `scripts/post-deploy-smoke.mjs` (`npm run smoke:deploy`) against
 `/api/health/ready`, `/api/scim/v2/ServiceProviderConfig`,
 `/api/auth/providers`, `/auth/signin`, and `/`, retrying transient errors. If
+Vercel Deployment Protection redirects the immutable deployment hostname to
+Vercel SSO, the workflow verifies the canonical production alias from
+`WORKER_API_URL` instead. Any other direct URL failure remains a failure; the
+fallback never runs for ordinary 4xx/5xx responses or network errors. If
 verification fails and `VERCEL_TOKEN` (secret) plus `VERCEL_PROJECT_ID` (and
 optional `VERCEL_ORG_ID` repository variables) are configured, the workflow
 invokes `scripts/vercel-rollback.mjs` (`npm run rollback:dry-run` for local
