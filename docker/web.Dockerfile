@@ -47,6 +47,9 @@ COPY --from=builder --chown=node:node /app/apps/web/prisma.postgres.config.ts ./
 COPY --from=builder --chown=node:node /app/package.json ./package.json
 COPY --from=builder --chown=node:node /app/scripts/prisma-schema.mjs ./scripts/prisma-schema.mjs
 RUN mkdir -p /data/storage && chown node:node /data/storage
+# npm is not needed after the image is assembled. Removing it also removes the
+# package manager's bundled JavaScript dependency tree from the runtime image.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
