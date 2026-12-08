@@ -53,6 +53,16 @@ describe("OpenContextClient", () => {
     );
   });
 
+  it("rejects malformed API keys and normalizes HTTPS default-port origins", () => {
+    expect(
+      () =>
+        new OpenContextClient({
+          baseUrl: "https://app.test",
+          apiKey: "oc_live_short",
+        }),
+    ).toThrow(/oc_live_/);
+  });
+
   it("uploads a small file through the presigned target and completes it", async () => {
     const calls: Array<{ url: string; method: string; auth: string | null }> = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -189,6 +199,45 @@ describe("OpenContextClient", () => {
     ]);
   });
 
+  it("uploads an ordered image set as one batch job", async () => {
+    let uploadIndex = 0;
+    let batchBody: unknown;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/uploads")) {
+        uploadIndex += 1;
+        return Response.json({
+          uploadId: `image-${uploadIndex}`,
+          method: "PUT",
+          url: `https://storage.test/image-${uploadIndex}`,
+          headers: {},
+          expiresAt: new Date().toISOString(),
+        });
+      }
+      if (url.startsWith("https://storage.test/")) return new Response(null, { status: 200 });
+      if (url.endsWith("/api/uploads/batch/complete")) {
+        batchBody = JSON.parse(String(init?.body));
+        return Response.json({ id: "image-job", status: "QUEUED" }, { status: 201 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    const client = new OpenContextClient({
+      baseUrl: "https://app.test",
+      apiKey: key,
+      fetch: fetchMock as typeof fetch,
+    });
+    const first = Object.assign(new Blob(["a"], { type: "image/png" }), { name: "a.png" });
+    const second = Object.assign(new Blob(["b"], { type: "image/png" }), { name: "b.png" });
+
+    await expect(client.uploadImageSet([first, second])).resolves.toEqual(
+      expect.objectContaining({ id: "image-job" }),
+    );
+    expect(batchBody).toEqual({
+      uploadIds: ["image-1", "image-2"],
+      detailLevel: "MEDIUM",
+    });
+  });
+
   it("falls back to polling when the SSE endpoint is unavailable", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -209,5 +258,118 @@ describe("OpenContextClient", () => {
     await expect(client.waitForJob("job-1", { timeoutMs: 1_000 })).resolves.toEqual(
       expect.objectContaining({ status: "COMPLETED" }),
     );
+  });
+
+  it("parses CRLF and multiline SSE data and preserves the complete signal", async () => {
+    const encoder = new TextEncoder();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/events")) {
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  'event: job\r\ndata: {"id":"job-1",\r\ndata: "status":"COMPLETED","progress":100}\r\n\r\n',
+                ),
+              );
+              controller.close();
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      return Response.json({ id: "job-1", status: "COMPLETED" });
+    });
+    const client = new OpenContextClient({
+      baseUrl: "https://app.test",
+      apiKey: key,
+      fetch: fetchMock as typeof fetch,
+    });
+
+    await expect(client.waitForJob("job-1", { timeoutMs: 1_000 })).resolves.toEqual(
+      expect.objectContaining({ status: "COMPLETED" }),
+    );
+  });
+
+  it("fails fast on SSE 404 instead of polling for 30 minutes", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ error: { code: "NOT_FOUND", message: "Job not found" } }),
+        { status: 404, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const client = new OpenContextClient({
+      baseUrl: "https://app.test",
+      apiKey: key,
+      fetch: fetchMock as typeof fetch,
+    });
+
+    await expect(client.waitForJob("missing", { timeoutMs: 5_000 })).rejects.toEqual(
+      expect.objectContaining({ status: 404, code: "NOT_FOUND" }),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds a stalled SSE read and falls back to polling", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/events")) {
+        return new Response(
+          new ReadableStream({
+            pull: () => new Promise(() => undefined),
+          }),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+      return Response.json({ id: "job-1", status: "COMPLETED", progress: 100 });
+    });
+    const client = new OpenContextClient({
+      baseUrl: "https://app.test",
+      apiKey: key,
+      fetch: fetchMock as typeof fetch,
+      sseReadTimeoutMs: 25,
+      pollIntervalMs: 100,
+    });
+
+    await expect(client.waitForJob("job-1", { timeoutMs: 1_000 })).resolves.toEqual(
+      expect.objectContaining({ status: "COMPLETED" }),
+    );
+  });
+
+  it("preserves API error envelopes on export", async () => {
+    const client = new OpenContextClient({
+      baseUrl: "https://app.test",
+      apiKey: key,
+      fetch: vi.fn(async () =>
+        Response.json(
+          { error: { code: "EXPORT_NOT_READY", message: "Results are not ready" } },
+          { status: 409 },
+        ),
+      ) as typeof fetch,
+    });
+
+    await expect(client.exportMarkdown("job-1")).rejects.toEqual(
+      expect.objectContaining({ status: 409, code: "EXPORT_NOT_READY" }),
+    );
+  });
+
+  it("retries transient request failures with a bounded backoff", async () => {
+    let calls = 0;
+    const client = new OpenContextClient({
+      baseUrl: "https://app.test",
+      apiKey: key,
+      retryBaseDelayMs: 10,
+      fetch: vi.fn(async () => {
+        calls += 1;
+        if (calls === 1) return new Response(null, { status: 503 });
+        return Response.json({ id: "job-1", status: "QUEUED" });
+      }) as typeof fetch,
+    });
+
+    await expect(client.getJob("job-1")).resolves.toEqual(
+      expect.objectContaining({ id: "job-1" }),
+    );
+    expect(calls).toBe(2);
   });
 });

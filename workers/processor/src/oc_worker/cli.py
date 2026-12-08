@@ -712,6 +712,27 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Wait for a terminal job state before printing the result.",
     )
+    status = cloud_sub.add_parser("status", help="Print one job's current state")
+    status.add_argument("job_id")
+    status.add_argument("--api-key")
+    status.add_argument("--base-url")
+    cloud_list = cloud_sub.add_parser("list", help="List accessible jobs")
+    cloud_list.add_argument("--api-key")
+    cloud_list.add_argument("--base-url")
+    cloud_list.add_argument("--query")
+    cloud_list.add_argument("--status")
+    cloud_list.add_argument("--workspace")
+    cloud_list.add_argument("--source-kind")
+    export = cloud_sub.add_parser("export", help="Export a completed job")
+    export.add_argument("job_id")
+    export.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    export.add_argument("--out", type=Path)
+    export.add_argument("--api-key")
+    export.add_argument("--base-url")
+    delete = cloud_sub.add_parser("delete", help="Delete one accessible job")
+    delete.add_argument("job_id")
+    delete.add_argument("--api-key")
+    delete.add_argument("--base-url")
     return parser
 
 
@@ -801,6 +822,63 @@ def _cmd_cloud_submit(args: argparse.Namespace, settings: Settings) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(result_summary(job))
+    return 0
+
+
+def _cloud_values(args: argparse.Namespace, settings: Settings) -> tuple[str, str]:
+    api_key = args.api_key or os.getenv("OPENCONTEXT_API_KEY")
+    base_url = (
+        args.base_url
+        or os.getenv("OPENCONTEXT_API_URL")
+        or settings.worker_api_url
+    )
+    if not api_key:
+        raise ValueError("provide --api-key or OPENCONTEXT_API_KEY")
+    return base_url, api_key
+
+
+def _cmd_cloud_other(args: argparse.Namespace, settings: Settings) -> int:
+    try:
+        base_url, api_key = _cloud_values(args, settings)
+        with OpenContextClient(base_url, api_key) as client:
+            if args.cloud_action == "status":
+                payload: object = client.get_job(args.job_id)
+            elif args.cloud_action == "list":
+                payload = client.list_jobs(
+                    q=args.query,
+                    status=args.status,
+                    workspace_id=args.workspace,
+                    source_kind=args.source_kind,
+                )
+            elif args.cloud_action == "export":
+                payload = (
+                    client.export_markdown(args.job_id)
+                    if args.format == "markdown"
+                    else client.export_json(args.job_id)
+                )
+            elif args.cloud_action == "delete":
+                client.delete_job(args.job_id)
+                payload = {"id": args.job_id, "status": "deleted"}
+            else:
+                raise ValueError(f"Unknown cloud action: {args.cloud_action}")
+    except (OSError, ValueError, TimeoutError, OpenContextApiError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.cloud_action == "export" and args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(payload, str):
+            args.out.write_text(payload, encoding="utf-8")
+        else:
+            args.out.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True),
+                encoding="utf-8",
+            )
+        log.info("Wrote %s", args.out)
+    elif isinstance(payload, str):
+        print(payload, end="" if payload.endswith("\n") else "\n")
+    else:
+        print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
     return 0
 
 
@@ -1023,8 +1101,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "analyze":
         return _cmd_analyze(args, base)
-    if args.command == "cloud" and args.cloud_action == "submit":
-        return _cmd_cloud_submit(args, base)
+    if args.command == "cloud":
+        if args.cloud_action == "submit":
+            return _cmd_cloud_submit(args, base)
+        return _cmd_cloud_other(args, base)
     return 2
 
 

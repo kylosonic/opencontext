@@ -44,9 +44,85 @@ export class UploadRequestError extends Error {
   constructor(
     readonly code: string,
     message: string,
+    readonly status: number | null = null,
+    readonly retryAfterMs: number | null = null,
   ) {
     super(message);
   }
+}
+
+function retryAfterMs(response: Response | XMLHttpRequest): number | null {
+  const raw =
+    response instanceof Response
+      ? response.headers.get("retry-after")
+      : response.getResponseHeader("retry-after");
+  if (!raw) return null;
+  const seconds = Number(raw);
+  const millis = Number.isFinite(seconds)
+    ? seconds * 1_000
+    : Date.parse(raw) - Date.now();
+  return Number.isFinite(millis) ? Math.max(0, Math.min(30_000, millis)) : null;
+}
+
+function isRetryable(error: unknown): boolean {
+  if (!(error instanceof UploadRequestError)) return false;
+  if (error.code === "NETWORK" || error.code === "TRANSFER_FAILED") return true;
+  return error.status === 429 || (error.status !== null && error.status >= 500);
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function withChunkRetry<T>(
+  operation: () => { promise: Promise<T>; abort: () => void },
+  isAborted: () => boolean,
+  registerAbort: (abortFn: (() => void) | null) => void,
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (isAborted()) throw new UploadRequestError("CANCELED", "Upload canceled");
+    const transfer = operation();
+    registerAbort(transfer.abort);
+    try {
+      return await transfer.promise;
+    } catch (error) {
+      lastError = error;
+      if (!isRetryable(error) || attempt === 2) throw error;
+      const retryAfter =
+        error instanceof UploadRequestError ? error.retryAfterMs : null;
+      await wait(retryAfter ?? 300 * 2 ** attempt);
+    } finally {
+      registerAbort(null);
+    }
+  }
+  throw lastError;
+}
+
+async function fetchWithUploadRetry(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const response = await fetch(input, init);
+      if (
+        (response.status === 429 || response.status >= 500) &&
+        attempt < 2
+      ) {
+        await wait(retryAfterMs(response) ?? 300 * 2 ** attempt);
+        continue;
+      }
+      return response;
+    } catch (error) {
+      lastError = error;
+      if (attempt === 2) break;
+      await wait(300 * 2 ** attempt);
+    }
+  }
+  if (lastError instanceof Error) throw lastError;
+  throw new UploadRequestError("NETWORK", "Network error");
 }
 
 /** Decode a failed upload JSON response into a typed `UploadRequestError`. */
@@ -60,9 +136,16 @@ export async function uploadError(
     return new UploadRequestError(
       body.error?.code ?? "INTERNAL",
       body.error?.message ?? "Upload failed — please try again.",
+      response.status,
+      retryAfterMs(response),
     );
   } catch {
-    return new UploadRequestError("INTERNAL", "Upload failed — please try again.");
+    return new UploadRequestError(
+      "INTERNAL",
+      "Upload failed — please try again.",
+      response.status,
+      retryAfterMs(response),
+    );
   }
 }
 
@@ -91,13 +174,18 @@ export function putFileWithProgress(
         return;
       }
       reject(
-        new UploadRequestError("TRANSFER_FAILED", "The file transfer failed."),
+        new UploadRequestError(
+          "TRANSFER_FAILED",
+          "The file transfer failed.",
+          xhr.status || null,
+          retryAfterMs(xhr),
+        ),
       );
     };
     xhr.onerror = () =>
-      reject(new UploadRequestError("NETWORK", "Network error"));
+      reject(new UploadRequestError("NETWORK", "Network error", null));
     xhr.onabort = () =>
-      reject(new UploadRequestError("CANCELED", "Upload canceled"));
+      reject(new UploadRequestError("CANCELED", "Upload canceled", null));
     xhr.send(file);
   });
   return { promise, abort: () => xhr.abort() };
@@ -150,12 +238,12 @@ export function putChunkWithProgress(
       } catch {
         // Preserve the stable fallback when the response is not JSON.
       }
-      reject(new UploadRequestError(code, message));
+      reject(new UploadRequestError(code, message, xhr.status || null, retryAfterMs(xhr)));
     };
     xhr.onerror = () =>
-      reject(new UploadRequestError("NETWORK", "Network error"));
+      reject(new UploadRequestError("NETWORK", "Network error", null));
     xhr.onabort = () =>
-      reject(new UploadRequestError("CANCELED", "Upload canceled"));
+      reject(new UploadRequestError("CANCELED", "Upload canceled", null));
     xhr.send(chunk);
   });
   return { promise, abort: () => xhr.abort() };
@@ -180,10 +268,28 @@ export function putPresignedChunkWithProgress(
         resolve();
         return;
       }
-      reject(new UploadRequestError("TRANSFER_FAILED", "The storage upload failed."));
+      let code = "TRANSFER_FAILED";
+      let message = "The storage upload failed.";
+      try {
+        const body = JSON.parse(xhr.responseText) as {
+          error?: { code?: string; message?: string };
+        };
+        code = body.error?.code ?? code;
+        message = body.error?.message ?? message;
+      } catch {
+        // Object stores commonly return empty or XML error bodies.
+      }
+      reject(
+        new UploadRequestError(
+          code,
+          message,
+          xhr.status || null,
+          retryAfterMs(xhr),
+        ),
+      );
     };
-    xhr.onerror = () => reject(new UploadRequestError("NETWORK", "Network error"));
-    xhr.onabort = () => reject(new UploadRequestError("CANCELED", "Upload canceled"));
+    xhr.onerror = () => reject(new UploadRequestError("NETWORK", "Network error", null));
+    xhr.onabort = () => reject(new UploadRequestError("CANCELED", "Upload canceled", null));
     xhr.send(chunk);
   });
   return { promise, abort: () => xhr.abort() };
@@ -212,7 +318,7 @@ export async function uploadResumableFile(
   let completedBytes = 0;
 
   if (uploadId) {
-    const statusRes = await fetch(
+    const statusRes = await fetchWithUploadRetry(
       `/api/uploads/${encodeURIComponent(uploadId)}/status`,
       { headers: { Accept: "application/json" } },
     );
@@ -235,7 +341,7 @@ export async function uploadResumableFile(
   }
 
   if (!uploadId) {
-    const initResponse = await fetch("/api/uploads/multipart", {
+    const initResponse = await fetchWithUploadRetry("/api/uploads/multipart", {
       method: "POST",
       headers: {
         Accept: "application/json",
@@ -278,13 +384,13 @@ export async function uploadResumableFile(
     const end = Math.min(file.size, start + chunkSizeBytes);
     const slice = file.slice(start, end);
 
-    const signResponse = await fetch(
+    const signResponse = await fetchWithUploadRetry(
       `/api/uploads/${encodeURIComponent(uploadId)}/chunks/${partNumber}/sign`,
       { method: "POST", headers: { Accept: "application/json" } },
     );
     if (!signResponse.ok) throw await uploadError(signResponse);
     const signed = (await signResponse.json()) as { url: string | null };
-    const chunkTransfer = signed.url
+    const chunkTransfer = () => signed.url
       ? putPresignedChunkWithProgress(signed.url, slice, (loaded) => {
           const totalLoaded = completedBytes + Math.min(slice.size, loaded);
           options.onProgress(
@@ -301,10 +407,9 @@ export async function uploadResumableFile(
         totalParts,
       );
         });
-    options.registerAbort(chunkTransfer.abort);
-    await chunkTransfer.promise;
+    await withChunkRetry(chunkTransfer, options.isAborted, options.registerAbort);
     if (signed.url) {
-      const confirm = await fetch(
+      const confirm = await fetchWithUploadRetry(
         `/api/uploads/${encodeURIComponent(uploadId)}/chunks/${partNumber}/confirm`,
         { method: "POST", headers: { Accept: "application/json" } },
       );

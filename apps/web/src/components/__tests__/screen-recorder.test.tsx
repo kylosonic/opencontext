@@ -233,6 +233,24 @@ describe("ScreenRecorder", () => {
     expect(MockMediaRecorder.instances[0]?.start).toHaveBeenCalled();
   });
 
+  it("falls back to display-only recording when microphone permission is denied", async () => {
+    const user = userEvent.setup();
+    const harness = installBrowserMocks();
+    harness.getUserMedia.mockRejectedValueOnce(
+      new DOMException("Permission denied", "NotAllowedError"),
+    );
+    render(<ScreenRecorder onUseRecording={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: "Start recording" }));
+
+    expect(screen.getByRole("status").textContent).toMatch(/screen-only/i);
+    expect(harness.displayVideo.stop).not.toHaveBeenCalled();
+    expect(harness.displayAudio.stop).not.toHaveBeenCalled();
+    expect(MockMediaRecorder.instances[0]?.stream).toMatchObject({
+      tracks: [harness.displayVideo, harness.displayAudio],
+    });
+  });
+
   it("stops every acquired track when unmounted mid-recording", async () => {
     const user = userEvent.setup();
     const harness = installBrowserMocks();
