@@ -3,7 +3,7 @@ import { retentionSweep } from "@/server/queue";
 import {
   enforceRateLimit,
   errorResponse,
-  verifyWorkerToken,
+  verifyOpsToken,
   withErrorHandling,
 } from "@/server/api-helpers";
 import { RATE_LIMITS, requestRateKey } from "@/server/security/rate-limit";
@@ -12,13 +12,16 @@ export const runtime = "nodejs";
 
 /**
  * POST /api/admin/retention-sweep — manual retention trigger (jobs.md
- * B9; worker token). Completed jobs expire 14 days after completion;
+ * B9; operations token). Completed jobs expire 14 days after completion;
  * unfinished jobs 7 days after creation. Idempotent: returns counts.
  */
 export async function POST(request: Request): Promise<Response> {
   return withErrorHandling(async () => {
-    if (!verifyWorkerToken(request)) {
-      return errorResponse("WORKER_UNAUTHORIZED", "Invalid or missing worker token");
+    if (!verifyOpsToken(request)) {
+      return errorResponse(
+        "WORKER_UNAUTHORIZED",
+        "Invalid or missing operations token",
+      );
     }
     const limited = await enforceRateLimit(
       requestRateKey(request, "retention-sweep", { trustBearer: true }),

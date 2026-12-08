@@ -196,8 +196,9 @@ jobs.
 
 ## Retention
 
-The authenticated retention sweep deletes stored objects before deleting their
-rows. Configure the two windows independently for the deployment's data policy:
+The operations-authenticated retention sweep deletes stored objects before
+deleting their rows. Configure the two windows independently for the
+deployment's data policy:
 
 ```bash
 export RETENTION_COMPLETED_DAYS='14'
@@ -207,6 +208,14 @@ export RETENTION_INCOMPLETE_DAYS='7'
 Both values must be positive integers; invalid values fall back to the documented
 defaults. The sweep is idempotent and also removes expired upload intents and
 stale rate-limit buckets.
+
+Run it manually with the dedicated operations credential; the worker token is
+not accepted:
+
+```bash
+curl -fsS -X POST -H "Authorization: Bearer $OPS_API_TOKEN" \
+  "$APP_BASE_URL/api/admin/retention-sweep"
+```
 
 For the real S3-compatible integration test, start the test-only S3Mock profile
 and run the web suite with the matching environment:
