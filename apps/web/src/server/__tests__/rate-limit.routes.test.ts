@@ -132,7 +132,7 @@ describe("route-level quota enforcement", () => {
   it("limits expensive retention sweeps", async () => {
     const req = request("/api/admin/retention-sweep", {
       method: "POST",
-      headers: { Authorization: `Bearer ${process.env.WORKER_API_TOKEN}` },
+      headers: { Authorization: `Bearer ${process.env.OPS_API_TOKEN}` },
     });
     await exhaust(req, "retention-sweep", RATE_LIMITS.retentionSweep.limit);
 
