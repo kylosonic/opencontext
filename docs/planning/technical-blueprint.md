@@ -52,7 +52,7 @@ Auth classes: **session** (GitHub), **worker** (`Authorization: Bearer $WORKER_A
 | GET | `/api/jobs/[id]` | session | owner → full state incl. `stageStates`, progress, error/errorStage/failureKind, detailLevel, `expiresAt` + retention text, source meta. Non-owner 403 (identity B4); deleted 404 (jobs B10); anon 401. |
 | POST | `/api/jobs/[id]/retry` | session | owner; only PARTIAL or FAILED with `failureKind=TRANSIENT`; resets failed stages, clears error, status→QUEUED, `retryCount++` (B5). Else 409 `RETRY_NOT_ALLOWED`. |
 | DELETE | `/api/jobs/[id]` | session | owner; delete storage objects then cascade rows (B10); 204. |
-| POST | `/api/admin/retention-sweep` | worker | manual sweeper trigger (B9); idempotent; returns counts. |
+| POST | `/api/admin/retention-sweep` | operations | manual sweeper trigger (B9); idempotent; returns counts. |
 | GET | `/api/demo/result` | public | deterministic pre-authored result (markdown + json + `demo: true`). |
 | GET | `/api/demo/progress` | public | scripted checklist as pure function of elapsed time; no DB/queue/AI. |
 

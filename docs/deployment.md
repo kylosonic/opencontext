@@ -85,6 +85,10 @@ pass before merging. After a Production Vercel deployment succeeds,
 `scripts/post-deploy-smoke.mjs` (`npm run smoke:deploy`) against
 `/api/health/ready`, `/api/scim/v2/ServiceProviderConfig`,
 `/api/auth/providers`, `/auth/signin`, and `/`, retrying transient errors. If
+Vercel Deployment Protection redirects the immutable deployment hostname to
+Vercel SSO, the workflow verifies the canonical production alias from
+`WORKER_API_URL` instead. Any other direct URL failure remains a failure; the
+fallback never runs for ordinary 4xx/5xx responses or network errors. If
 verification fails and `VERCEL_TOKEN` (secret) plus `VERCEL_PROJECT_ID` (and
 optional `VERCEL_ORG_ID` repository variables) are configured, the workflow
 invokes `scripts/vercel-rollback.mjs` (`npm run rollback:dry-run` for local
@@ -192,8 +196,9 @@ jobs.
 
 ## Retention
 
-The authenticated retention sweep deletes stored objects before deleting their
-rows. Configure the two windows independently for the deployment's data policy:
+The operations-authenticated retention sweep deletes stored objects before
+deleting their rows. Configure the two windows independently for the
+deployment's data policy:
 
 ```bash
 export RETENTION_COMPLETED_DAYS='14'
@@ -203,6 +208,14 @@ export RETENTION_INCOMPLETE_DAYS='7'
 Both values must be positive integers; invalid values fall back to the documented
 defaults. The sweep is idempotent and also removes expired upload intents and
 stale rate-limit buckets.
+
+Run it manually with the dedicated operations credential; the worker token is
+not accepted:
+
+```bash
+curl -fsS -X POST -H "Authorization: Bearer $OPS_API_TOKEN" \
+  "$APP_BASE_URL/api/admin/retention-sweep"
+```
 
 For the real S3-compatible integration test, start the test-only S3Mock profile
 and run the web suite with the matching environment:
