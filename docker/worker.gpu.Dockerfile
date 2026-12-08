@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1.7
 
-FROM python:3.13-slim-bullseye@sha256:e98b521460ee75bca92175c16247bdf7275637a8faaeb2bcfa19d879ae5c4b9a AS python-runtime
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS python-runtime
 
-FROM nvidia/cuda:12.9.2-cudnn-runtime-ubuntu22.04@sha256:43bf3575d247027db9fa362721f1fcd9286dc8acefbbb337397523d8b10ed6fd
+FROM nvidia/cuda:12.9.2-cudnn-runtime-ubuntu24.04@sha256:070f8f2672df1b05b84c0409a5fd1d54ddfd646e5b9d8dee7878131271b563fc
 WORKDIR /app
 
 # The CUDA base image does not ship Python 3.13. Copy the official CPython
@@ -16,6 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 RUN python3.13 --version | grep -Eq '^Python 3\.13\.'
+RUN python3.13 -c "import ssl; assert ssl.OPENSSL_VERSION"
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
