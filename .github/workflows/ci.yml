@@ -81,7 +81,11 @@ jobs:
         run: python -m pip install -e "workers/processor[dev]"
 
       - name: Ruff-check repository scripts
-        run: ruff check scripts/check-release-version.py scripts/benchmark-frame-dedup.py scripts/benchmark-frame-dedup-corpus.py
+        run: >-
+          ruff check --config workers/processor/pyproject.toml
+          scripts/check-release-version.py
+          scripts/benchmark-frame-dedup.py
+          scripts/benchmark-frame-dedup-corpus.py
 
       - name: Lint
         run: npm run lint
