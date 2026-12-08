@@ -9,10 +9,11 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from oc_worker.errors import TransientFailure, check_abort
+from oc_worker.errors import PermanentFailure, TransientFailure, check_abort
 from oc_worker.models import Segment
 from oc_worker.providers.http_status import (
     openai_compatible_headers,
+    provider_request_timeout,
     raise_for_provider_status,
 )
 from oc_worker.providers.transcription.audio_chunks import (
@@ -20,7 +21,9 @@ from oc_worker.providers.transcription.audio_chunks import (
     MAX_SEGMENT_TEXT_CHARS,  # noqa: F401 - re-exported for existing callers/tests
     bounded_audio_chunks,
     timed_segments,
+    transcript_text,
 )
+from oc_worker.retry import run_with_retry
 
 _SYSTEM_PROMPT = (
     "Transcribe the spoken audio exactly. Return only the transcript text. "
@@ -42,10 +45,7 @@ def _audio_duration(path: Path) -> float:
 
 
 def _message_text(message: dict) -> str:
-    content = message.get("content")
-    if isinstance(content, str) and content.strip():
-        return content.strip()
-    return ""
+    return transcript_text(message.get("content"))
 
 
 class OpenAIAudioChatTranscriptionProvider:
@@ -68,6 +68,7 @@ class OpenAIAudioChatTranscriptionProvider:
         self.api_key = api_key
         self.model = model
         self.session_id = session_id
+        self.timeout = timeout
         self._client = client or httpx.Client(timeout=timeout)
         self.max_request_bytes = max_request_bytes
 
@@ -124,21 +125,30 @@ class OpenAIAudioChatTranscriptionProvider:
                     }
                     if is_opencode:
                         payload["reasoning_effort"] = "none"
+                    def request_chunk(payload=payload) -> object:
+                        try:
+                            response = self._client.post(
+                                f"{self.base_url}/chat/completions",
+                                headers=headers,
+                                json=payload,
+                                timeout=provider_request_timeout(self.timeout),
+                            )
+                        except (httpx.TimeoutException, httpx.TransportError) as exc:
+                            raise TransientFailure(
+                                f"audio transcription request failed: {exc}"
+                            ) from exc
+                        raise_for_provider_status("transcription", response)
+                        try:
+                            return response.json()
+                        except ValueError as exc:
+                            raise TransientFailure(
+                                "audio transcription provider returned non-JSON"
+                            ) from exc
+
+                    body = run_with_retry(request_chunk, retries=2)
                     try:
-                        response = self._client.post(
-                            f"{self.base_url}/chat/completions",
-                            headers=headers,
-                            json=payload,
-                        )
-                    except (httpx.TimeoutException, httpx.TransportError) as exc:
-                        raise TransientFailure(
-                            f"audio transcription request failed: {exc}"
-                        ) from exc
-                    raise_for_provider_status("transcription", response)
-                    try:
-                        body = response.json()
                         message = body["choices"][0]["message"]
-                    except (ValueError, KeyError, IndexError, TypeError) as exc:
+                    except (KeyError, IndexError, TypeError) as exc:
                         raise TransientFailure(
                             "audio transcription provider returned an unexpected body"
                         ) from exc
@@ -155,5 +165,7 @@ class OpenAIAudioChatTranscriptionProvider:
                             timed_segments(text, chunk.offset_seconds, duration)
                         )
         except (OSError, EOFError, wave.Error, ZeroDivisionError, ValueError) as exc:
-            raise TransientFailure(f"could not process transcription audio: {exc}") from exc
+            raise PermanentFailure(
+                f"could not process transcription audio: {exc}"
+            ) from exc
         return segments

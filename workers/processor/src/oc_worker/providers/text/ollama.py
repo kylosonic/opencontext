@@ -8,8 +8,11 @@ from typing import Any
 import httpx
 
 from oc_worker.errors import TransientFailure
-from oc_worker.providers.http_status import raise_for_provider_status
-from oc_worker.providers.text.base import anchored_lines
+from oc_worker.providers.http_status import (
+  provider_request_timeout,
+  raise_for_provider_status,
+)
+from oc_worker.providers.text.base import anchored_lines, bounded_refinement_input
 
 _SYSTEM_PROMPT = (
     "You turn a structured analysis of a recorded software session into a "
@@ -48,14 +51,17 @@ class OllamaTextProvider:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.session_id = session_id
+        self.timeout = timeout
         self._client = client or httpx.Client(timeout=timeout)
 
     def refine(self, payload: dict[str, Any], baseline_markdown: str) -> str:
         payload_json = json.dumps(payload, ensure_ascii=False)
         protected_lines = "\n".join(anchored_lines(baseline_markdown))
+        bounded_refinement_input(payload_json, protected_lines)
         body = {
             "model": self.model,
             "stream": False,
+            "options": {"temperature": 0, "num_predict": 4_000},
             "messages": [
                 {"role": "system", "content": _SYSTEM_PROMPT},
                 {
@@ -72,7 +78,11 @@ class OllamaTextProvider:
             ],
         }
         try:
-            response = self._client.post(f"{self.base_url}/api/chat", json=body)
+            response = self._client.post(
+                f"{self.base_url}/api/chat",
+                json=body,
+                timeout=provider_request_timeout(self.timeout),
+            )
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             raise TransientFailure(f"ollama text request failed: {exc}") from exc
         raise_for_provider_status("ollama text", response)

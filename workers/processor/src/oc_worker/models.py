@@ -233,6 +233,31 @@ class OCRObservation(BaseModel):
         return value
 
 
+MAX_OBSERVATIONS = 300
+MAX_OCR_OBSERVATIONS = 10_000
+
+
+def _evenly_bounded[T](items: list[T], limit: int) -> list[T]:
+    if limit <= 0:
+        return []
+    if len(items) <= limit:
+        return list(items)
+    if limit == 1:
+        return items[:1]
+    last = len(items) - 1
+    return [items[round(index * last / (limit - 1))] for index in range(limit)]
+
+
+def enforce_analysis_limits(
+    observations: list[VisualObservation],
+    ocr: list[OCRObservation],
+) -> tuple[list[VisualObservation], list[OCRObservation]]:
+    """Apply the server's analysis caps before any worker upload."""
+    bounded_observations = _evenly_bounded(observations, MAX_OBSERVATIONS)
+    bounded_ocr = _evenly_bounded(ocr, MAX_OCR_OBSERVATIONS)
+    return bounded_observations, bounded_ocr
+
+
 class StageState(BaseModel):
     model_config = ConfigDict(extra="allow")
     stage: str = Field(min_length=1, max_length=64)

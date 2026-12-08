@@ -53,7 +53,10 @@ def test_extract_pdf_pages_bounds_both_dimensions_and_pixels(
             return None
 
     class TextPage:
-        def get_text_range(self) -> str:
+        def count_chars(self) -> int:
+            return 7
+
+        def get_text_range(self, _index: int = 0, _count: int = -1) -> str:
             return "bounded"
 
         def close(self) -> None:

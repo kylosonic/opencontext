@@ -88,6 +88,25 @@ def test_empty_reference_and_prediction_sets_are_perfect_matches() -> None:
     assert result["visual"]["recall"] == 1.0
 
 
+def test_empty_predictions_are_zero_precision_when_expectations_exist() -> None:
+    result = evaluate_context(
+        {"transcript": [], "visibleText": [], "visualFindings": []},
+        {"ocrTexts": ["Save"], "visualKeywords": ["checkout"]},
+    )
+
+    assert result["ocr"]["precision"] == 0.0
+    assert result["ocr"]["recall"] == 0.0
+
+
+def test_visual_keywords_use_word_boundaries() -> None:
+    result = evaluate_context(
+        {"visualFindings": [{"text": "checkoutsidebar"}]},
+        {"ocrTexts": [], "visualKeywords": ["checkout"]},
+    )
+
+    assert result["visual"]["keywords"] == {"checkout": False}
+
+
 def test_published_hearing_artifacts_match_source_and_score() -> None:
     root = Path(__file__).resolve().parents[3]
     evaluation_dir = root / "docs" / "evaluation"

@@ -3,6 +3,7 @@ import {
   AnalyzeDataSchema,
   ContextDataSchema,
   SourceMetaSchema,
+  WorkerStageDataResponseSchema,
   sourceKindForExtension,
   SKIP_REASON_NO_AUDIO,
   TranscriptSegmentsSchema,
@@ -17,6 +18,104 @@ import { prisma } from "@/server/db/prisma";
 import { storage } from "@/server/storage";
 import { computeProgress } from "@/server/jobs/progress";
 import { activeLease, LeaseLostError, renewedLease } from "@/server/queue";
+
+/** Hydrate only durable stage outputs; resumable work never re-calls a model. */
+export async function getWorkerStageData(job: Job) {
+  const [segments, observations, ocr, sourceMedia] = await Promise.all([
+    prisma.transcriptSegment.findMany({
+      where: { jobId: job.id },
+      select: { start: true, end: true, text: true, provider: true },
+      orderBy: [{ start: "asc" }, { id: "asc" }],
+      take: 20_000,
+    }),
+    prisma.visualObservation.findMany({
+      where: { jobId: job.id },
+      select: {
+        frameId: true,
+        timestampSec: true,
+        certainty: true,
+        sceneTitle: true,
+        visualDescription: true,
+        uiElements: true,
+        visibleText: true,
+        interactions: true,
+        layoutDescription: true,
+        designObservations: true,
+        importantChanges: true,
+        provider: true,
+      },
+      orderBy: [{ timestampSec: "asc" }, { id: "asc" }],
+      take: 300,
+    }),
+    prisma.ocrObservation.findMany({
+      where: { jobId: job.id },
+      select: {
+        frameId: true,
+        timestampSec: true,
+        text: true,
+        confidence: true,
+        provider: true,
+      },
+      orderBy: [{ timestampSec: "asc" }, { id: "asc" }],
+      take: 10_000,
+    }),
+    prisma.media.findMany({
+      where: { jobId: job.id, kind: "SOURCE" },
+      select: { key: true, timestampSec: true, createdAt: true },
+      orderBy: [{ timestampSec: "asc" }, { createdAt: "asc" }],
+      take: 30,
+    }),
+  ]);
+  const sourceKind = sourceKindForExtension(job.sourceExt ?? "") || "video";
+  const sourceIndexFromFrameId = (frameId: string | null): number | null => {
+    const match = /^(?:image|pdf-page)-(\d+)$/.exec(frameId ?? "");
+    if (!match) return null;
+    const index = Number(match[1]) - 1;
+    return Number.isInteger(index) && index >= 0 && index <= 30 ? index : null;
+  };
+  const sourceAssets = sourceMedia.map((media, index) => ({
+    name: media.key.split("/").at(-1) || `Source ${index + 1}`,
+    kind: sourceKind,
+    order: index,
+  }));
+  const stageStatuses = Object.fromEntries(
+    ((job.stageStates as StageState[] | null) ?? []).map((state) => [
+      state.stage,
+      state.status,
+    ]),
+  );
+  return WorkerStageDataResponseSchema.parse({
+    probe: {
+      ...(job.durationSec !== null ? { durationSec: job.durationSec } : {}),
+      ...(job.width !== null ? { width: job.width } : {}),
+      ...(job.height !== null ? { height: job.height } : {}),
+      ...(job.audioPresent !== null ? { audioPresent: job.audioPresent } : {}),
+      ...(job.frameCount !== null ? { frameCount: job.frameCount } : {}),
+      ...(job.assetCount !== null ? { assetCount: job.assetCount } : {}),
+      ...(job.pageCount !== null ? { pageCount: job.pageCount } : {}),
+      sourceKind,
+      sourceAssets,
+    },
+    segments,
+    observations: observations.map(({ frameId, ...observation }) => {
+      const sourceIndex = sourceIndexFromFrameId(frameId);
+      return {
+        ...observation,
+        ...(frameId ? { frameId } : {}),
+        ...(sourceIndex !== null ? { sourceIndex } : {}),
+      };
+    }),
+    ocr: ocr.map(({ frameId, ...entry }) => {
+      const sourceIndex = sourceIndexFromFrameId(frameId);
+      return {
+        ...entry,
+        ...(frameId ? { frameId } : {}),
+        ...(sourceIndex !== null ? { sourceIndex } : {}),
+      };
+    }),
+    stageStatuses,
+  });
+}
 
 /**
  * Worker-side job operations (ADR-0005): the Python worker reports stage

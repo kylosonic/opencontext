@@ -45,6 +45,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from oc_worker import aggregation
 from oc_worker.compression import (
     apply_context_compression,
     compress_observations,
@@ -65,7 +66,7 @@ from oc_worker.models import (
     clamp_segments_to_duration,
 )
 from oc_worker.providers.http_status import provider_session
-from oc_worker.providers.text.base import TextProvider, anchored_lines
+from oc_worker.providers.text.base import TextProvider, refinement_is_safe
 
 log = logging.getLogger("oc_worker.context")
 
@@ -333,13 +334,11 @@ def _build_json_payload(
         )
 
     evidence: list[dict[str, Any]] = []
-    for evidence_id, draft in enumerate(
-        sorted(
-            evidence_drafts,
-            key=lambda item: (item["timestampSec"], item["_order"]),
-        ),
-        start=1,
-    ):
+    ordered_evidence = sorted(
+        evidence_drafts,
+        key=lambda item: (item["timestampSec"], item["_order"]),
+    )[:20_000]
+    for evidence_id, draft in enumerate(ordered_evidence, start=1):
         entry = {key: value for key, value in draft.items() if key != "_order"}
         entry["id"] = evidence_id
         evidence.append(entry)
@@ -398,6 +397,8 @@ def build_context(
     if resolved_compression != "none":
         segments = compress_segments(segments, mode=resolved_compression)
         observations = compress_observations(observations, mode=resolved_compression)
+        if source_kind == "video":
+            timeline = aggregation.build_timeline(observations, duration_sec)
 
     generated_at = datetime.now(UTC).isoformat(timespec="seconds")
     payload = _build_json_payload(
@@ -426,7 +427,7 @@ def build_context(
         try:
             with provider_session(session_id):
                 refined_markdown = text_provider.refine(payload, markdown)
-            if anchored_lines(refined_markdown) == anchored_lines(markdown):
+            if refinement_is_safe(markdown, refined_markdown):
                 markdown = refined_markdown
             else:
                 log.warning(

@@ -14,12 +14,17 @@ def format_timestamp(seconds: float) -> str:
 
 
 def _render_value(value: Any) -> str:
-    """Deterministic text for a payload value (strings verbatim)."""
+    """Deterministic single-line text for a payload value."""
     if isinstance(value, str):
-        return value
+        return _one_line(value)
     if value is None:
         return ""
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _one_line(value: Any) -> str:
+    """Flatten untrusted multiline text so it cannot break Markdown structure."""
+    return " ".join(str(value or "").split())
 
 
 def _citation(
@@ -30,7 +35,7 @@ def _citation(
 ) -> str:
     """Find the evidence marker for one collection item, if it still matches."""
     item = evidence_by_source.get((collection, index))
-    if not item or item.get("text") != text:
+    if not item or _one_line(item.get("text")) != text:
         return ""
     label = str(item.get("certainty") or "OBSERVED").title()
     timestamp = format_timestamp(item.get("timestampSec") or 0)
@@ -40,7 +45,7 @@ def _citation(
 def template_markdown(payload: dict[str, Any]) -> str:
     """Deterministic baseline markdown rendering of a JSON payload."""
     source = payload["source"]
-    name = source.get("name") or "Untitled recording"
+    name = _one_line(source.get("name") or "Untitled recording")
     evidence_by_source = {
         (
             (item.get("source") or {}).get("collection"),
@@ -67,14 +72,19 @@ def template_markdown(payload: dict[str, Any]) -> str:
         "## Timeline",
         "",
     ]
+    if source.get("kind") == "audio":
+        lines.insert(
+            4,
+            f"- **Duration:** {format_timestamp(source.get('durationSec') or 0)}",
+        )
     timeline = payload.get("timeline") or []
     if not timeline:
         lines.append("_No timeline entries._")
     for entry in timeline:
         start = format_timestamp(entry.get("start") or 0)
         end = format_timestamp(entry.get("end") or entry.get("start") or 0)
-        title = (entry.get("title") or "").strip() or "Scene"
-        summary = (entry.get("summary") or "").strip()
+        title = _one_line(entry.get("title") or "Scene")
+        summary = _one_line(entry.get("summary"))
         line = f"- `[{start}-{end}]` **{title}**"
         if summary:
             line += f" — {summary}"
@@ -101,7 +111,9 @@ def template_markdown(payload: dict[str, Any]) -> str:
                 "_No textual or UI differences were detected between sources._"
             )
         for index, finding in enumerate(cross_findings):
-            text = str(finding.get("change") or "")
+            text = _one_line(finding.get("change"))
+            if not text:
+                continue
             lines.append(
                 f"- {text}"
                 f"{_citation(evidence_by_source, 'crossImageFindings', index, text)}"
@@ -111,8 +123,12 @@ def template_markdown(payload: dict[str, Any]) -> str:
     if not visual_findings:
         lines.append("_No visual findings were recorded._")
     for index, finding in enumerate(visual_findings):
-        label = str(finding.get("field") or "Visual finding").replace("Description", "")
-        text = str(finding.get("text") or "")
+        label = _one_line(finding.get("field") or "Visual finding").replace(
+            "Description", ""
+        )
+        text = _one_line(finding.get("text"))
+        if not text:
+            continue
         lines.append(
             f"- **{label}:** {text}"
             f"{_citation(evidence_by_source, 'visualFindings', index, text)}"
@@ -136,7 +152,9 @@ def template_markdown(payload: dict[str, Any]) -> str:
     for index, segment in enumerate(transcript):
         start = format_timestamp(segment.get("start") or 0)
         end = format_timestamp(segment.get("end") or segment.get("start") or 0)
-        text = str(segment.get("text", ""))
+        text = _one_line(segment.get("text"))
+        if not text:
+            continue
         lines.append(
             f"- `[{start}-{end}]` {text}"
             f"{_citation(evidence_by_source, 'transcript', index, text)}"
@@ -147,38 +165,31 @@ def template_markdown(payload: dict[str, Any]) -> str:
         lines.append("_No UI elements observed._")
     for index, element in enumerate(ui_hierarchy):
         if isinstance(element, str):
+            element = _one_line(element)
+            if not element:
+                continue
             lines.append(
                 f"- {element}{_citation(evidence_by_source, 'uiHierarchy', index, element)}"
             )
             continue
-        label = element.get("label") or element.get("type") or "element"
+        label = _one_line(element.get("label") or element.get("type") or "element")
         role = element.get("role")
         suffix = f" ({role})" if role else ""
         rendered = f"{label}{suffix}"
+        if not rendered.strip():
+            continue
         lines.append(
             f"- {rendered}{_citation(evidence_by_source, 'uiHierarchy', index, rendered)}"
         )
-    lines.extend(["", "## Navigation", ""])
-    # Navigation verbs only exist on legacy dict interaction entries; the
-    # canonical sentence strings are rendered under Interactions instead.
-    navigation = [
-        item
-        for item in (payload.get("interactions") or [])
-        if isinstance(item, dict)
-        and str(item.get("action") or "").lower()
-        in ("navigate", "click", "open", "route")
-    ]
-    if not navigation:
-        lines.append("_No navigation observed._")
-    for item in navigation:
-        target = item.get("target") or item.get("result") or "?"
-        lines.append(f"- {item.get('action', 'Navigate')} → {target}")
     lines.extend(["", "## Interactions", ""])
     interactions = payload.get("interactions") or []
     if not interactions:
         lines.append("_No interactions observed._")
     for index, item in enumerate(interactions):
         if isinstance(item, str):
+            item = _one_line(item)
+            if not item:
+                continue
             # canonical one-sentence strings render verbatim (complete
             # sentences; inference is visible through observation certainty)
             lines.append(
@@ -186,8 +197,8 @@ def template_markdown(payload: dict[str, Any]) -> str:
             )
             continue
         rendered = (
-            f"{item.get('action', 'interaction')} on "
-            f"{item.get('target') or '?'} (inferred)"
+            f"{_one_line(item.get('action') or 'interaction')} on "
+            f"{_one_line(item.get('target') or '?')} (inferred)"
         )
         lines.append(
             f"- {rendered}"
@@ -198,7 +209,9 @@ def template_markdown(payload: dict[str, Any]) -> str:
     if not visible_text:
         lines.append("_No visible text was detected._")
     for index, item in enumerate(visible_text):
-        text = item if isinstance(item, str) else item.get("text", "")
+        text = _one_line(item if isinstance(item, str) else item.get("text"))
+        if not text:
+            continue
         lines.append(
             f"- {text}{_citation(evidence_by_source, 'visibleText', index, str(text))}"
         )
@@ -209,6 +222,8 @@ def template_markdown(payload: dict[str, Any]) -> str:
     for index, item in enumerate(transitions):
         timestamp = format_timestamp(item.get("timestampSec") or 0)
         text = _render_value(item.get("change"))
+        if not text:
+            continue
         lines.append(
             f"- `[{timestamp}]` {text}"
             f"{_citation(evidence_by_source, 'stateTransitions', index, text)}"
@@ -219,6 +234,8 @@ def template_markdown(payload: dict[str, Any]) -> str:
         lines.append("_No implementation observations._")
     for index, item in enumerate(implementation):
         text = _render_value(item.get("note"))
+        if not text:
+            continue
         lines.append(
             f"- `[{format_timestamp(item.get('timestampSec') or 0)}]` "
             f"{text}"

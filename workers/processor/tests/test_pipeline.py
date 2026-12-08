@@ -75,6 +75,37 @@ class _Handler:
             return httpx.Response(200, content=self.assets[index].get("bytes", b"asset"))
         if path == MEDIA_PATH:
             return httpx.Response(200, content=b"media-bytes")
+        if path == f"/api/worker/jobs/{JOB_ID}/stage-data":
+            return httpx.Response(
+                200,
+                json={
+                    "probe": {
+                        "durationSec": 12.0,
+                        "width": 640,
+                        "height": 360,
+                        "audioPresent": True,
+                        "sourceKind": "video",
+                    },
+                    "segments": [
+                        {"start": 0.0, "end": 2.0, "text": "Hello"}
+                    ],
+                    "observations": [
+                        {
+                            "timestampSec": 0.0,
+                            "certainty": "OBSERVED",
+                            "sceneTitle": "Scene 0.0",
+                            "visualDescription": "a form",
+                            "uiElements": ["Sign in"],
+                            "visibleText": ["Sign in"],
+                            "interactions": ["The user clicks Sign in"],
+                            "designObservations": {},
+                            "importantChanges": [],
+                        }
+                    ],
+                    "ocr": [],
+                    "stageStatuses": {},
+                },
+            )
         if path.startswith(f"/api/worker/jobs/{JOB_ID}/"):
             # progress/artifacts/stage-result/complete/fail accept JSON
             return httpx.Response(200, json={"ok": True})
@@ -425,8 +456,8 @@ def test_fork_preserves_bounded_production_frame_extraction(monkeypatch) -> None
     assert child is not pipeline
     assert child._bounded_frame_extraction is True
     assert child.run_job(_job(detail_level="MEDIUM")) == "completed"
-    assert captured["max_frames"] == 4
-    assert float(captured["fps"]) == pytest.approx(4 / 30)
+    assert captured["max_frames"] == 12
+    assert float(captured["fps"]) == pytest.approx(1 / 3)
     assert [call[1]["timestampSec"] for call in vision.calls] == [
         0.0,
         7.5,
@@ -1250,8 +1281,8 @@ def test_job_timeout_fails_processing_without_completion() -> None:
         {
             "stage": "EXTRACTING",
             "error": "Processing exceeded the 0-second job limit",
-            "failureKind": "PERMANENT",
-            "retryable": False,
+            "failureKind": "TRANSIENT",
+            "retryable": True,
         }
     ]
     assert "complete" not in handler.paths()
@@ -1294,7 +1325,7 @@ def test_transient_then_success_within_stage_is_invisible(monkeypatch) -> None:
 
 
 def test_resume_shadow_mode_skips_writes_for_succeeded_stages() -> None:
-    """B5: SUCCEEDED server-side stages re-derive locally but are not re-reported."""
+    """B5: SUCCEEDED stages hydrate durable outputs without calling providers."""
     handler = _Handler()
     transcription = FakeTranscription()
     vision = FakeVision()
@@ -1307,12 +1338,10 @@ def test_resume_shadow_mode_skips_writes_for_succeeded_stages() -> None:
         ]
     )
     assert pipeline.run_job(job) == "completed"
-    # local shadow re-derivation still ran
-    assert transcription.calls
-    assert vision.calls
+    assert transcription.calls == []
+    assert vision.calls == []
     assert handler.paths() == [
-        f"/api/worker/jobs/{JOB_ID}/source",
-        MEDIA_PATH,
+        f"/api/worker/jobs/{JOB_ID}/stage-data",
         f"/api/worker/jobs/{JOB_ID}/progress",  # AGGREGATING
         f"/api/worker/jobs/{JOB_ID}/stage-result",  # AGGREGATING
         f"/api/worker/jobs/{JOB_ID}/progress",  # GENERATING_CONTEXT

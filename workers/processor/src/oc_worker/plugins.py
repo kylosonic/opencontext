@@ -7,6 +7,7 @@ import importlib.metadata
 import logging
 import re
 from collections.abc import Iterable, Sequence
+from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 log = logging.getLogger("oc_worker.plugins")
@@ -85,7 +86,7 @@ def load_plugin_from_spec(spec: str) -> Any:
 def load_plugins(
     specs: Iterable[str] = (),
     *,
-    include_entry_points: bool = True,
+    include_entry_points: bool = False,
 ) -> list[Any]:
     """Load explicit `module:attr` plugins plus installed `opencontext.plugins` entry points."""
     loaded: list[Any] = []
@@ -101,6 +102,23 @@ def load_plugins(
             loaded.append(_instantiate_plugin(ep.load(), ep.name))
 
     return loaded
+
+
+def describe_entry_points() -> list[dict[str, Any]]:
+    """Inspect installed plugin metadata without importing plugin code."""
+    try:
+        entry_points = importlib.metadata.entry_points(group="opencontext.plugins")
+    except Exception:  # noqa: BLE001 - metadata failure must not break list
+        return []
+    return [
+        {
+            "name": str(entry_point.name),
+            "hooks": [],
+            "source": "entry-point",
+            "entryPoint": str(entry_point.value),
+        }
+        for entry_point in entry_points
+    ]
 
 
 def describe_plugins(plugins: Sequence[Any]) -> list[dict[str, Any]]:
@@ -125,6 +143,7 @@ def apply_frame_plugins(
     plugins: Sequence[Any],
     frames: list[dict[str, Any]],
     meta: dict[str, Any],
+    workdir: str | Path,
 ) -> list[dict[str, Any]]:
     """Run `on_frames_extracted` hooks across loaded plugins."""
     current = list(frames)
@@ -135,7 +154,18 @@ def apply_frame_plugins(
         result = hook(list(current), dict(meta))
         if result is not None:
             current = list(result)
-    return current
+    root = Path(workdir).resolve()
+    validated: list[dict[str, Any]] = []
+    for frame in current:
+        if not isinstance(frame, dict) or frame.get("path") is None:
+            raise ValueError("Frame plugins returned a frame without a path")
+        resolved = Path(str(frame["path"])).resolve()
+        if not resolved.is_relative_to(root) or not resolved.is_file():
+            raise ValueError("Frame plugins returned a path outside the worker directory")
+        normalized = dict(frame)
+        normalized["path"] = resolved
+        validated.append(normalized)
+    return validated
 
 
 def apply_context_plugins(

@@ -24,6 +24,7 @@ Implements the retry and resume semantics of jobs.md B4-B7:
 from __future__ import annotations
 
 import logging
+import math
 import tempfile
 import threading
 import time
@@ -31,6 +32,8 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
+
+from pydantic import ValidationError
 
 from oc_worker import aggregation, context
 from oc_worker.api_client import ApiClient, run_with_retry
@@ -50,6 +53,7 @@ from oc_worker.models import (
     Segment,
     VisualObservation,
     clamp_segments_to_duration,
+    enforce_analysis_limits,
 )
 from oc_worker.pdf import MAX_PDF_PAGES, extract_pdf_pages
 from oc_worker.plugins import (
@@ -64,6 +68,7 @@ from oc_worker.providers.ocr.base import OcrProvider
 from oc_worker.providers.text.base import TextProvider
 from oc_worker.providers.transcription.base import TranscriptionProvider
 from oc_worker.providers.vision.base import VisionProvider
+from oc_worker.replay import validate_context
 
 log = logging.getLogger("oc_worker.pipeline")
 
@@ -182,6 +187,7 @@ class Pipeline:
         self._heartbeat_stop: threading.Event | None = None
         self._heartbeat_thread: threading.Thread | None = None
         self._cancel = JobAbort()
+        self._deadline_timer: threading.Timer | None = None
 
     # -- helpers ----------------------------------------------------------
 
@@ -214,8 +220,10 @@ class Pipeline:
                     # A rejected lease means another worker may own the job.
                     # Stop provider and FFmpeg work instead of issuing more
                     # fenced mutations against someone else's claim.
-                    self._cancel.reason = f"Job lease lost: {exc}"
-                    self._cancel.abort()
+                    self._cancel.abort(
+                        kind="lease_lost",
+                        reason=f"Job lease lost: {exc}",
+                    )
                     return
 
     def _start_heartbeat(self, job_id: str) -> None:
@@ -245,7 +253,7 @@ class Pipeline:
 
     def abort(self) -> None:
         """Abort this isolated job context when shutdown grace is exhausted."""
-        self._cancel.abort()
+        self._cancel.abort(kind="shutdown", reason="Worker shutdown requested")
 
     def fork(self) -> Pipeline:
         """Create isolated mutable state while sharing immutable providers."""
@@ -266,7 +274,25 @@ class Pipeline:
             extract_image_fn=self._extract_image,
             extract_pdf_fn=self._extract_pdf,
             job_timeout_seconds=self.job_timeout_seconds,
+            plugins=self.plugins,
         )
+
+    def close(self) -> None:
+        """Close provider HTTP clients owned by this pipeline."""
+        seen: set[int] = set()
+        for provider in (
+            self.transcription_provider,
+            self.vision_provider,
+            self.ocr_provider,
+            self.text_provider,
+        ):
+            client = getattr(provider, "_client", None)
+            if client is None or id(client) in seen:
+                continue
+            seen.add(id(client))
+            close = getattr(client, "close", None)
+            if callable(close):
+                close()
 
     def _timed(self, function: Callable[[], Any]) -> Any:
         self._check_deadline()
@@ -275,13 +301,15 @@ class Pipeline:
         return result
 
     def _start_deadline(self) -> None:
+        if self._cancel.aborted:
+            return
         self._cancel = JobAbort(
             f"Processing exceeded the {int(self.job_timeout_seconds)}-second job limit"
         )
         self._cancel.set_deadline(time.monotonic() + self.job_timeout_seconds)
 
         def expire() -> None:
-            self._cancel.abort()
+            self._cancel.abort(kind="deadline")
 
         self._deadline_timer = threading.Timer(self.job_timeout_seconds, expire)
         self._deadline_timer.daemon = True
@@ -327,17 +355,27 @@ class Pipeline:
             if not probed.get("video_present"):
                 raise PermanentFailure(NOT_A_VIDEO_MESSAGE)
             duration_value = probed.get("duration")
-            if duration_value is None or float(duration_value) > MAX_DURATION_SECONDS:
+            duration = float(duration_value) if duration_value is not None else math.nan
+            if (
+                not math.isfinite(duration)
+                or duration <= 0
+                or duration > MAX_DURATION_SECONDS
+            ):
                 raise PermanentFailure(TOO_LONG_MESSAGE)
-            return probed, float(duration_value)
+            return probed, duration
         if source_kind == "audio":
             probed = self._probe(str(src))
             if not probed.get("audio_present"):
                 raise PermanentFailure(NOT_AN_AUDIO_MESSAGE)
             duration_value = probed.get("duration")
-            if duration_value is None or float(duration_value) > MAX_DURATION_SECONDS:
+            duration = float(duration_value) if duration_value is not None else math.nan
+            if (
+                not math.isfinite(duration)
+                or duration <= 0
+                or duration > MAX_DURATION_SECONDS
+            ):
                 raise PermanentFailure("Audio is longer than the 30-minute limit")
-            return probed, float(duration_value)
+            return probed, duration
         if source_kind == "image":
             if len(sources) > 10:
                 raise PermanentFailure("Image-set jobs accept at most 10 images")
@@ -408,8 +446,11 @@ class Pipeline:
         detail_level: DetailLevel,
     ) -> list[dict[str, Any]]:
         if self._bounded_frame_extraction and duration and duration > 0:
+            candidate_limit = aggregation.candidate_frame_ceiling(
+                self.settings.vision_max_frames
+            )
             frame_fps = aggregation.target_frame_fps(
-                duration, detail_level, self.settings.vision_max_frames
+                duration, detail_level, candidate_limit
             )
             sampling_kwargs = (
                 {
@@ -424,7 +465,7 @@ class Pipeline:
                     str(src),
                     str(workdir / "frames"),
                     fps=frame_fps,
-                    max_frames=self.settings.vision_max_frames,
+                    max_frames=candidate_limit,
                     ffmpeg_path=self.settings.ffmpeg_path or None,
                     **sampling_kwargs,
                 )
@@ -455,6 +496,8 @@ class Pipeline:
         workdir: Path,
         resume: bool,
         detail_level: DetailLevel = DetailLevel.MEDIUM,
+        resumed_probe: dict[str, Any] | None = None,
+        need_audio: bool = True,
     ) -> tuple[dict[str, Any], Path | None, list[dict[str, Any]]]:
         self._current_stage = "EXTRACTING"
         job_id = job["id"]
@@ -470,10 +513,35 @@ class Pipeline:
                 job_id, stage="EXTRACTING", stage_status="RUNNING", progress=0,
                 message="Probing source",
             )
-        probed, duration = self._probe_and_validate_source(source_kind, src, sources)
+        if resume and resumed_probe:
+            duration_value = resumed_probe.get("durationSec")
+            duration = (
+                float(duration_value) if duration_value is not None else 0.0
+            )
+            if source_kind in ("video", "audio") and (
+                not math.isfinite(duration)
+                or duration <= 0
+                or duration > MAX_DURATION_SECONDS
+            ):
+                raise TransientFailure("Persisted source metadata is invalid; retry the job")
+            probed = {
+                "duration": duration,
+                "width": resumed_probe.get("width"),
+                "height": resumed_probe.get("height"),
+                "audio_present": bool(resumed_probe.get("audioPresent")),
+                "video_present": source_kind in ("video", "image", "pdf"),
+            }
+        else:
+            probed, duration = self._probe_and_validate_source(
+                source_kind, src, sources
+            )
 
         audio_path: Path | None = None
-        if source_kind in ("video", "audio") and probed.get("audio_present"):
+        if (
+            need_audio
+            and source_kind in ("video", "audio")
+            and probed.get("audio_present")
+        ):
             if not resume:
                 self.api.progress(
                     job_id, stage="EXTRACTING", stage_status="RUNNING", progress=35,
@@ -522,6 +590,7 @@ class Pipeline:
                     "sourceKind": source_kind,
                     "durationSec": duration,
                 },
+                workdir,
             )
 
         if not resume:
@@ -587,10 +656,17 @@ class Pipeline:
         audio_path: Path | None,
         resume: bool,
         duration_sec: float | None,
+        resumed_segments: list[dict[str, Any]] | None = None,
     ) -> list[Segment]:
         self._current_stage = "TRANSCRIBING"
         self._check_deadline()
         job_id = job["id"]
+        if resume:
+            return [
+                Segment.model_validate(item)
+                for item in (resumed_segments or [])
+                if isinstance(item, dict)
+            ]
         if audio_path is None:
             if not resume:
                 self.api.stage_result(
@@ -652,7 +728,6 @@ class Pipeline:
             or frame.get("boundedSampling")
             or aggregation.frame_selected(float(frame["timestamp"]), detail_level)
         ]
-        selected = aggregation.limit_frames(selected, self.settings.vision_max_frames)
         frames_before_dedup = len(selected)
         dedup = None
         if self.settings.frame_sampling_mode == "hybrid" and self._source_kind(job) == "video":
@@ -660,6 +735,7 @@ class Pipeline:
                 selected,
                 max_hash_distance=self.settings.frame_dedup_hash_distance,
                 max_rms=self.settings.frame_dedup_pixel_rms,
+                max_tile_rms=self.settings.frame_dedup_tile_rms,
             )
             selected = dedup.frames
             if dedup.fingerprint_errors:
@@ -668,6 +744,13 @@ class Pipeline:
                     job_id,
                     dedup.fingerprint_errors,
                 )
+            selected = aggregation.limit_frames(
+                selected, self.settings.vision_max_frames
+            )
+        else:
+            selected = aggregation.limit_frames(
+                selected, self.settings.vision_max_frames
+            )
         frames_saved = frames_before_dedup - len(selected)
         log.info(
             "job=%s stage=ANALYZING frames_selected=%d frames_deduplicated=%d "
@@ -679,17 +762,26 @@ class Pipeline:
             len(selected),
         )
         stop_after_failure = threading.Event()
+        stage_cancel = JobAbort(parent=self._cancel)
 
         def analyze_one(
             index: int, frame: dict[str, Any]
         ) -> tuple[int, dict[str, Any], list[dict[str, Any]]]:
             if stop_after_failure.is_set():
-                return index, {}, []
-            previous_abort = bind_abort(self._cancel)
+                stage_cancel.check()
+            stage_cancel.check()
+            previous_abort = bind_abort(stage_cancel)
             try:
                 frame_bytes = Path(frame["path"]).read_bytes()
+                timestamp = max(
+                    0.0,
+                    min(
+                        float(frame["timestamp"]),
+                        float(duration_sec) if duration_sec and duration_sec > 0 else math.inf,
+                    ),
+                )
                 vision_context = {
-                    "timestampSec": float(frame["timestamp"]),
+                    "timestampSec": timestamp,
                     "detailLevel": detail_level.value,
                     "jobName": job.get("displayName"),
                     "sessionId": f"opencontext-{job_id}",
@@ -717,7 +809,7 @@ class Pipeline:
                     )
                 )
                 raw = aggregation.mark_interaction_certainty(raw)
-                raw["timestampSec"] = float(frame["timestamp"])
+                raw["timestampSec"] = timestamp
                 raw["frameId"] = frame.get("frameId")
                 source_index = (
                     int(frame["sourceIndex"])
@@ -736,7 +828,7 @@ class Pipeline:
                         if text:
                             ocr.append(
                                 {
-                                    "timestampSec": float(frame["timestamp"]),
+                                    "timestampSec": timestamp,
                                     "frameId": frame.get("frameId"),
                                     "sourceIndex": source_index,
                                     "text": text,
@@ -760,7 +852,7 @@ class Pipeline:
                         if not text:
                             continue
                         row: dict[str, Any] = {
-                            "timestampSec": float(frame["timestamp"]),
+                            "timestampSec": timestamp,
                             "frameId": frame.get("frameId"),
                             "sourceIndex": source_index,
                             "text": text,
@@ -794,7 +886,7 @@ class Pipeline:
                         if not text:
                             continue
                         row: dict[str, Any] = {
-                            "timestampSec": float(frame["timestamp"]),
+                            "timestampSec": timestamp,
                             "frameId": frame.get("frameId"),
                             "sourceIndex": source_index,
                             "text": text,
@@ -806,6 +898,11 @@ class Pipeline:
                 return index, raw, ocr
             except BaseException:
                 stop_after_failure.set()
+                if not stage_cancel.aborted:
+                    stage_cancel.abort(
+                        kind="stage_failure",
+                        reason="Visual analysis was cancelled after a sibling failure",
+                    )
                 raise
             finally:
                 bind_abort(previous_abort)
@@ -842,6 +939,11 @@ class Pipeline:
                 )
         except BaseException:
             stop_after_failure.set()
+            if not stage_cancel.aborted:
+                stage_cancel.abort(
+                    kind="stage_failure",
+                    reason="Visual analysis failed",
+                )
             pool.shutdown(wait=True, cancel_futures=True)
             raise
         else:
@@ -851,6 +953,7 @@ class Pipeline:
             raw["provider"] = self.vision_provider.name
             observations.append(VisualObservation.model_validate(raw))
             ocr_items.extend(OCRObservation.model_validate(item) for item in ocr_raw)
+        observations, ocr_items = enforce_analysis_limits(observations, ocr_items)
         log.info("job=%s stage=ANALYZING frames_analyzed=%d", job_id, len(observations))
         return observations, ocr_items
 
@@ -861,10 +964,24 @@ class Pipeline:
         detail_level: DetailLevel,
         probe_data: dict[str, Any],
         resume: bool,
+        resumed_observations: list[dict[str, Any]] | None = None,
+        resumed_ocr: list[dict[str, Any]] | None = None,
     ) -> tuple[list[VisualObservation], list[OCRObservation]]:
         self._current_stage = "ANALYZING"
         self._check_deadline()
         job_id = job["id"]
+        if resume:
+            observations = [
+                VisualObservation.model_validate(item)
+                for item in (resumed_observations or [])
+                if isinstance(item, dict)
+            ]
+            ocr_items = [
+                OCRObservation.model_validate(item)
+                for item in (resumed_ocr or [])
+                if isinstance(item, dict)
+            ]
+            return enforce_analysis_limits(observations, ocr_items)
         if not frames:
             if not resume:
                 self.api.stage_result(
@@ -893,6 +1010,7 @@ class Pipeline:
             probe_data.get("durationSec"),
             report_progress=not resume,
         )
+        observations, ocr_items = enforce_analysis_limits(observations, ocr_items)
         if not resume:
             self.api.stage_result(
                 job_id,
@@ -976,6 +1094,13 @@ class Pipeline:
         )
         if self.plugins:
             payload, markdown = apply_context_plugins(self.plugins, payload, markdown)
+            report = validate_context(payload)
+            if not report["ok"]:
+                first = (report.get("errors") or [{}])[0]
+                raise PermanentFailure(
+                    "Context plugin produced invalid output: "
+                    f"{first.get('path', 'payload')}: {first.get('message', 'invalid schema')}"
+                )
         self.api.stage_result(
             job_id,
             stage="GENERATING_CONTEXT",
@@ -989,32 +1114,62 @@ class Pipeline:
     def run_job(self, job: dict[str, Any]) -> str:
         """Process one claimed job; returns "completed" or "failed"."""
         job_id = job["id"]
-        detail_level = DetailLevel(str(job.get("detailLevel") or "MEDIUM").upper())
         started = time.monotonic()
         self._start_deadline()
         previous_abort = bind_abort(self._cancel)
         self._start_heartbeat(job_id)
         try:
+            detail_level = DetailLevel(
+                str(job.get("detailLevel") or "MEDIUM").upper()
+            )
             with tempfile.TemporaryDirectory(
                 prefix="oc-worker-", ignore_cleanup_errors=True
             ) as tmp:
                 workdir = Path(tmp)
                 resume_extracting = self._done(job, "EXTRACTING")
-                probe_data, audio_path, frames = self._extracting(
-                    job, workdir, resume_extracting, detail_level
-                )
-
                 resume_transcribing = self._done(job, "TRANSCRIBING")
+                resume_analyzing = self._done(job, "ANALYZING")
+                stage_data = (
+                    self.api.stage_data(job_id)
+                    if (resume_extracting or resume_transcribing or resume_analyzing)
+                    and hasattr(self.api, "stage_data")
+                    else {}
+                )
+                persisted_probe = (
+                    stage_data.get("probe")
+                    if isinstance(stage_data.get("probe"), dict)
+                    else {}
+                )
+                if resume_extracting and resume_analyzing:
+                    probe_data = dict(persisted_probe)
+                    audio_path = None
+                    frames = []
+                else:
+                    probe_data, audio_path, frames = self._extracting(
+                        job,
+                        workdir,
+                        resume_extracting,
+                        detail_level,
+                        persisted_probe,
+                        need_audio=not resume_transcribing,
+                    )
+
                 segments = self._transcribing(
                     job,
                     audio_path,
                     resume_transcribing,
                     probe_data.get("durationSec"),
+                    stage_data.get("segments") or [],
                 )
 
-                resume_analyzing = self._done(job, "ANALYZING")
                 observations, ocr_items = self._analyzing(
-                    job, frames, detail_level, probe_data, resume_analyzing
+                    job,
+                    frames,
+                    detail_level,
+                    probe_data,
+                    resume_analyzing,
+                    stage_data.get("observations") or [],
+                    stage_data.get("ocr") or [],
                 )
 
                 timeline = self._aggregating(job, probe_data, observations)
@@ -1024,10 +1179,21 @@ class Pipeline:
                 self._check_deadline()
                 self.api.complete(job_id)
         except ProcessingCancelled as exc:
-            self._fail(job_id, str(exc), "PERMANENT", retryable=False)
+            if exc.kind == "lease_lost":
+                log.info("job=%s status=aborted reason=lease_lost", job_id)
+                return "aborted"
+            self._fail(job_id, str(exc), "TRANSIENT", retryable=True)
             return "failed"
         except PermanentFailure as exc:
             self._fail(job_id, str(exc), "PERMANENT", retryable=False)
+            return "failed"
+        except ValidationError as exc:
+            self._fail(
+                job_id,
+                f"Invalid analysis data: {exc}"[:2_000],
+                "PERMANENT",
+                retryable=False,
+            )
             return "failed"
         except TransientFailure as exc:
             self._fail(
@@ -1050,7 +1216,8 @@ class Pipeline:
             return "failed"
         finally:
             self._stop_heartbeat()
-            self._deadline_timer.cancel()
+            if self._deadline_timer is not None:
+                self._deadline_timer.cancel()
             bind_abort(previous_abort)
         elapsed = time.monotonic() - started
         log.info("job=%s status=completed duration=%.1fs", job_id, elapsed)

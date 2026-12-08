@@ -17,6 +17,7 @@ from oc_worker.process_sandbox import (
     PDF_LIMITS,
     SandboxTimeout,
     run_sandboxed,
+    supports_fd_input,
 )
 
 MAX_PDF_PAGES = 30
@@ -25,7 +26,7 @@ DEFAULT_MAX_HEIGHT = 4000
 MAX_PDF_PAGE_PIXELS = 40_000_000
 MAX_PDF_EMBEDDED_TEXT_CHARS = 2_000_000
 MAX_PDF_OUTPUT_BYTES = 512 * 1024**2
-_PDF_RESULT_PREFIX = "@@OPENCONTEXT_PDF@@"
+MAX_PDF_HELPER_RESULT_BYTES = 2 * 1024 * 1024
 
 
 def _render_pdf_stream(
@@ -87,6 +88,8 @@ def _render_pdf_stream(
                 if scale <= 0:
                     raise PermanentFailure(f"PDF page {index + 1} is too large to render")
                 bitmap = page.render(scale=scale)
+                image = None
+                background = None
                 try:
                     image = bitmap.to_pil().convert("RGBA")
                     if image.width * image.height > max_page_pixels:
@@ -101,12 +104,25 @@ def _render_pdf_stream(
                     if output_bytes > MAX_PDF_OUTPUT_BYTES:
                         raise PermanentFailure("Rendered PDF pages exceed the output limit")
                 finally:
+                    if background is not None:
+                        background.close()
+                    if image is not None:
+                        image.close()
                     bitmap.close()
 
                 text = ""
                 text_page = page.get_textpage()
                 try:
-                    text = str(text_page.get_text_range() or "").strip()
+                    remaining = MAX_PDF_EMBEDDED_TEXT_CHARS - embedded_text_chars
+                    count_chars = getattr(text_page, "count_chars", None)
+                    if callable(count_chars):
+                        available = int(count_chars())
+                        count = min(max(1, available), remaining + 1, 1_000_000)
+                        text = str(text_page.get_text_range(0, count) or "").strip()
+                    else:
+                        # Older PDFium builds may not expose count_chars. The
+                        # aggregate character cap still bounds accepted output.
+                        text = str(text_page.get_text_range() or "").strip()
                 finally:
                     text_page.close()
                 embedded_text_chars += len(text)
@@ -130,15 +146,15 @@ def _render_pdf_stream(
         document.close()
 
 
-def _parse_helper_result(stdout: str) -> dict[str, Any] | None:
-    for line in reversed(stdout.splitlines()):
-        if not line.startswith(_PDF_RESULT_PREFIX):
-            continue
-        try:
-            payload = json.loads(line.removeprefix(_PDF_RESULT_PREFIX))
-        except ValueError:
+def _load_helper_result(path: Path) -> dict[str, Any] | None:
+    try:
+        size = path.stat().st_size
+        if size <= 0 or size > MAX_PDF_HELPER_RESULT_BYTES:
             return None
-        return payload if isinstance(payload, dict) else None
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
     return None
 
 
@@ -161,14 +177,21 @@ def extract_pdf_pages(
     directory = Path(outdir).resolve()
     directory.mkdir(parents=True, exist_ok=True)
     _cleanup_pages(directory)
+    result_path = directory / ".pdf-result.json"
+    result_path.unlink(missing_ok=True)
     command = [
         sys.executable,
         "-m",
         "oc_worker.pdf_worker",
-        "--input-fd",
-        INPUT_FD_PLACEHOLDER,
+        *(
+            ["--input-fd", INPUT_FD_PLACEHOLDER]
+            if supports_fd_input()
+            else ["--input", str(source)]
+        ),
         "--output-dir",
         str(directory),
+        "--result-path",
+        str(result_path),
         "--max-pages",
         str(max_pages),
         "--max-width",
@@ -179,19 +202,19 @@ def extract_pdf_pages(
         str(max_page_pixels),
     ]
     try:
-        result = run_sandboxed(
+        run_sandboxed(
             command,
             limits=PDF_LIMITS,
-            input_path=source,
-            text=True,
+            input_path=source if supports_fd_input() else None,
         )
     except FileNotFoundError as exc:
         raise PermanentFailure("This file is not a valid PDF") from exc
     except SandboxTimeout as exc:
         raise TransientFailure("PDF rendering timed out") from exc
 
-    payload = _parse_helper_result(str(result.stdout or ""))
-    if result.returncode != 0 or payload is None or not payload.get("ok"):
+    payload = _load_helper_result(result_path)
+    result_path.unlink(missing_ok=True)
+    if payload is None or not payload.get("ok"):
         _cleanup_pages(directory)
         if payload is not None and payload.get("kind") == "permanent":
             error = str(payload.get("error") or "This file is not a valid PDF")

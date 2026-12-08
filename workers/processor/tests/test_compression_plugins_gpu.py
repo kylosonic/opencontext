@@ -136,8 +136,24 @@ def test_apply_context_compression_preserves_at_least_one_evidence_item() -> Non
     assert compressed["evidence"][0]["id"] == 1
 
 
+def test_compression_does_not_merge_distinct_interactions_or_changes() -> None:
+    first = _sample_obs(0.0)
+    second = _sample_obs(1.0)
+    first = first.model_copy(update={"interactions": ["The user clicks Save"]})
+    second = second.model_copy(
+        update={
+            "interactions": ["The user clicks Cancel"],
+            "importantChanges": ["An error toast appears"],
+        }
+    )
+
+    assert len(compress_observations([first, second], mode="aggressive")) == 2
+
+
 def test_plugin_loader_hooks_and_cli_list(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
 ) -> None:
     class DemoPlugin:
         name = "demo-filter"
@@ -164,12 +180,25 @@ def test_plugin_loader_hooks_and_cli_list(
         }
     ]
 
+    frame_path = tmp_path / "frame.jpg"
+    frame_path.write_bytes(b"frame")
     frames = apply_frame_plugins(
         loaded,
-        [{"path": "frame.jpg", "timestamp": 0.0}],
+        [{"path": frame_path, "timestamp": 0.0}],
         {"sourceKind": "video"},
+        tmp_path,
     )
     assert frames[0]["pluginTag"] == "video"
+
+    outside = tmp_path.parent / "outside-frame.jpg"
+    outside.write_bytes(b"outside")
+    with pytest.raises(ValueError, match="outside the worker directory"):
+        apply_frame_plugins(
+            loaded,
+            [{"path": outside, "timestamp": 0.0}],
+            {"sourceKind": "video"},
+            tmp_path,
+        )
 
     out_payload, out_md = apply_context_plugins(loaded, {"evidence": []}, "# Title")
     assert out_payload["pluginApplied"] == "demo-filter"

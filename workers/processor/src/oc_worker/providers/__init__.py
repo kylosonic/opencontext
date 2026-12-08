@@ -92,6 +92,12 @@ def build_vision(settings: Settings) -> VisionProvider | None:
             model=settings.vision_model,
             session_id=settings.opencode_session_id,
             timeout=settings.vision_timeout_seconds,
+            fallback_models=tuple(
+                model.strip()
+                for model in settings.vision_fallback_models.split(",")
+                if model.strip()
+            ),
+            min_request_interval_seconds=settings.vision_request_interval_seconds,
         )
     if provider == "gemini":
         if not settings.gemini_api_key:
@@ -103,6 +109,12 @@ def build_vision(settings: Settings) -> VisionProvider | None:
             base_url=settings.gemini_base_url,
             model=settings.vision_model,
             timeout=settings.vision_timeout_seconds,
+            fallback_models=tuple(
+                model.strip()
+                for model in settings.vision_fallback_models.split(",")
+                if model.strip()
+            ),
+            min_request_interval_seconds=settings.vision_request_interval_seconds,
         )
     if provider == "openai_compatible":
         if not settings.openai_api_key:

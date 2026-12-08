@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -10,7 +11,12 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from oc_worker.errors import PermanentFailure, TransientFailure, check_abort
+from oc_worker.errors import (
+    PermanentFailure,
+    TransientFailure,
+    check_abort,
+    current_abort,
+)
 
 _provider_session: ContextVar[str | None] = ContextVar(
     "opencontext_provider_session", default=None
@@ -52,6 +58,8 @@ def raise_for_provider_status(provider: str, response: httpx.Response) -> None:
         )
     if status < 400:
         return
+    if status == 501:
+        raise PermanentFailure(f"{provider} provider does not support this operation (501)")
     if status in (408, 409, 425, 429) or status >= 500:
         rate_limited = status == 429
         provider_retry_after = retry_after_seconds(response)
@@ -92,4 +100,15 @@ def retry_after_seconds(response: httpx.Response) -> float | None:
             seconds = (retry_at - datetime.now(UTC)).total_seconds()
         except (TypeError, ValueError):
             return None
+    if not math.isfinite(seconds):
+        return None
     return min(900.0, max(0.0, seconds))
+
+
+def provider_request_timeout(default: float) -> float:
+    """Never let one provider request outlive the current job deadline."""
+    abort = current_abort()
+    remaining = abort.remaining_seconds() if abort is not None else None
+    if remaining is None:
+        return default
+    return max(0.05, min(default, remaining))

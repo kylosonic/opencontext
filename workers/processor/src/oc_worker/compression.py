@@ -156,7 +156,14 @@ def compress_observations(
             or obs.sourceIndex is None
             or prev.sourceIndex == obs.sourceIndex
         )
-        if same_asset and _jaccard_similarity(prev_tokens, cur_tokens) >= threshold:
+        distinct_interactions = set(prev.interactions) != set(obs.interactions)
+        distinct_changes = set(prev.importantChanges) != set(obs.importantChanges)
+        if (
+            same_asset
+            and not distinct_interactions
+            and not distinct_changes
+            and _jaccard_similarity(prev_tokens, cur_tokens) >= threshold
+        ):
             combined = _merge_observation_pair(prev, obs)
             merged[-1] = combined
             prev_tokens = _observation_tokens(combined)
@@ -192,7 +199,10 @@ def _prune_redundant_evidence(payload: dict[str, Any], max_tokens: int) -> None:
         evidence = unique_evidence
 
     payload["evidence"] = evidence
-    while len(evidence) > 1 and estimate_tokens(payload) > max_tokens:
+    serialized_chars = len(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    )
+    while len(evidence) > 1 and (serialized_chars + 3) // 4 > max_tokens:
         drop_idx = len(evidence) - 1
         for idx in range(len(evidence) - 1, -1, -1):
             collection = (evidence[idx].get("source") or {}).get("collection")
@@ -204,8 +214,47 @@ def _prune_redundant_evidence(payload: dict[str, Any], max_tokens: int) -> None:
             ):
                 drop_idx = idx
                 break
-        evidence.pop(drop_idx)
+        dropped = evidence.pop(drop_idx)
+        serialized_chars -= len(
+            json.dumps(dropped, ensure_ascii=False, sort_keys=True)
+        ) + 1
         payload["evidence"] = evidence
+
+    kept_sources = {
+        (
+            str((item.get("source") or {}).get("collection") or ""),
+            (item.get("source") or {}).get("index"),
+        )
+        for item in evidence
+    }
+    for collection in (
+        "transcript",
+        "visualFindings",
+        "uiHierarchy",
+        "interactions",
+        "visibleText",
+        "stateTransitions",
+        "implementationObservations",
+        "crossImageFindings",
+    ):
+        items = payload.get(collection)
+        if not isinstance(items, list):
+            continue
+        old_to_new: dict[int, int] = {}
+        kept_items: list[Any] = []
+        for old_index, item in enumerate(items):
+            if (collection, old_index) not in kept_sources:
+                continue
+            old_to_new[old_index] = len(kept_items)
+            kept_items.append(item)
+        payload[collection] = kept_items
+        for item in evidence:
+            source = item.get("source")
+            if not isinstance(source, dict) or source.get("collection") != collection:
+                continue
+            old_index = source.get("index")
+            if isinstance(old_index, int) and old_index in old_to_new:
+                source["index"] = old_to_new[old_index]
 
     for new_id, item in enumerate(evidence, start=1):
         item["id"] = new_id

@@ -52,8 +52,9 @@ def test_gemini_sends_native_inline_image_and_normalizes_observation() -> None:
             },
         )
 
+    jpeg = b"\xff\xd8\xff\xe0jpeg-bytes"
     observation = _provider(handler).analyze(
-        b"jpeg-bytes",
+        jpeg,
         {
             "sourceKind": "image",
             "sourceName": "reference.jpg",
@@ -65,7 +66,7 @@ def test_gemini_sends_native_inline_image_and_normalizes_observation() -> None:
     assert seen["key"] == "gemini-test-secret"
     parts = seen["body"]["contents"][0]["parts"]
     assert parts[0]["inlineData"]["mimeType"] == "image/jpeg"
-    assert base64.b64decode(parts[0]["inlineData"]["data"]) == b"jpeg-bytes"
+    assert base64.b64decode(parts[0]["inlineData"]["data"]) == jpeg
     assert "reference.jpg" in parts[1]["text"]
     assert "thinkingConfig" not in seen["body"]["generationConfig"]
     assert observation["sceneTitle"] == "Checkout"

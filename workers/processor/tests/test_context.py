@@ -33,7 +33,11 @@ class _AnchorPreservingTextProvider:
 
     def refine(self, payload: dict, baseline_markdown: str) -> str:
         del payload
-        return "REFINED OUTPUT\n\n" + "\n".join(anchored_lines(baseline_markdown))
+        return baseline_markdown.replace(
+            "\n\n## Timeline",
+            "\n\nREFINED OUTPUT\n\n## Timeline",
+            1,
+        )
 
 
 def _segment(text: str, start: float = 0.0, end: float = 1.0) -> Segment:
@@ -158,7 +162,6 @@ def test_markdown_header_and_sections() -> None:
         "## Timeline",
         "## Transcript",
         "## UI Hierarchy",
-        "## Navigation",
         "## Interactions",
         "## Visible Text",
         "## State Transitions",
@@ -212,7 +215,7 @@ def test_markdown_transcript_lines() -> None:
     assert "- `[00:04-00:05]` Goodbye" in markdown
 
 
-def test_markdown_navigation_shows_placeholder_for_canonical_sentences() -> None:
+def test_markdown_renders_canonical_sentences_only_as_interactions() -> None:
     observation = VisualObservation(
         timestampSec=1.0,
         interactions=[
@@ -224,8 +227,7 @@ def test_markdown_navigation_shows_placeholder_for_canonical_sentences() -> None
     markdown, _ = _build(observations=[observation], ocr=[], timeline=[])
     # Canonical sentence strings carry no action verbs: navigation is empty,
     # but no data is dropped — every sentence renders under Interactions.
-    navigation_section = markdown.split("## Navigation", 1)[1].split("## Interactions", 1)[0]
-    assert navigation_section.strip() == "_No navigation observed._"
+    assert "## Navigation" not in markdown
     interactions_section = markdown.split("## Interactions", 1)[1].split("## Visible Text", 1)[0]
     assert "- The user clicks Export" in interactions_section
     assert "- The user navigates to /settings" in interactions_section
@@ -241,19 +243,17 @@ def test_markdown_legacy_dict_interactions_still_render_and_filter() -> None:
         {"action": "type", "target": "search", "certainty": "INFERRED"},
     ]
     markdown = template_markdown(payload)
-    navigation_section = markdown.split("## Navigation", 1)[1].split("## Interactions", 1)[0]
-    assert "- click → Export" in navigation_section
-    assert "- navigate → /settings" in navigation_section
-    assert "type" not in navigation_section
+    assert "## Navigation" not in markdown
     interactions_section = markdown.split("## Interactions", 1)[1].split("## Visible Text", 1)[0]
     assert "- click on Export (inferred)" in interactions_section
+    assert "- navigate on /settings (inferred)" in interactions_section
     assert "- type on search (inferred)" in interactions_section
 
 
 def test_markdown_canonical_collection_sections_render_strings() -> None:
     markdown, _ = _build()
     # UI Hierarchy: string element verbatim
-    ui_section = markdown.split("## UI Hierarchy", 1)[1].split("## Navigation", 1)[0]
+    ui_section = markdown.split("## UI Hierarchy", 1)[1].split("## Interactions", 1)[0]
     assert "- Export button" in ui_section
     # A duplicate OCR row is suppressed by frame/timestamp/text.
     visible_section = markdown.split("## Visible Text", 1)[1].split("## State Transitions", 1)[0]
@@ -296,7 +296,6 @@ def test_empty_inputs_produce_placeholder_sections() -> None:
         "_No timeline entries._",
         "_No audio track detected — transcription was skipped._",
         "_No UI elements observed._",
-        "_No navigation observed._",
         "_No interactions observed._",
         "_No visible text was detected._",
         "_No state transitions observed._",
@@ -327,7 +326,8 @@ def test_no_text_provider_returns_template_baseline() -> None:
 def test_text_provider_refinement_is_used_when_evidence_lines_are_preserved() -> None:
     markdown, payload = _build(text_provider=_AnchorPreservingTextProvider())
     baseline = template_markdown(payload)
-    assert markdown.startswith("REFINED OUTPUT")
+    assert markdown.startswith("# Developer Context: demo.mp4")
+    assert "REFINED OUTPUT" in markdown
     assert anchored_lines(markdown) == anchored_lines(baseline)
 
 

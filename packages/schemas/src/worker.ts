@@ -1,11 +1,14 @@
 import { z } from "zod";
 import {
   FailureKindSchema,
+  SourceMetaSchema,
   SourceKindSchema,
   StageNameSchema,
   StageStatusSchema,
 } from "./job.js";
 import { MediaKindSchema } from "./media.js";
+import { OCRObservationSchema, VisualObservationSchema } from "./observation.js";
+import { TranscriptSegmentsSchema } from "./transcript.js";
 
 /**
  * Worker API contract (ADR-0005). The Python worker mirrors these shapes
@@ -46,6 +49,34 @@ export const WorkerSourceInfoSchema = z.strictObject({
 });
 
 export type WorkerSourceInfo = z.infer<typeof WorkerSourceInfoSchema>;
+
+/** GET /api/worker/jobs/[id]/stage-data for durable resume hydration. */
+export const WorkerStageDataResponseSchema = z.strictObject({
+  probe: SourceMetaSchema.partial().extend({
+    durationSec: z.number().finite().nonnegative().optional(),
+    audioPresent: z.boolean().optional(),
+    frameCount: z.number().int().nonnegative().optional(),
+    sourceKind: SourceKindSchema.optional(),
+    sourceAssets: z
+      .array(
+        z.looseObject({
+          name: z.string().max(255),
+          kind: z.string().max(16),
+          order: z.number().int().nonnegative(),
+        }),
+      )
+      .max(30)
+      .optional(),
+  }),
+  segments: TranscriptSegmentsSchema,
+  observations: z.array(VisualObservationSchema).max(300),
+  ocr: z.array(OCRObservationSchema).max(10_000),
+  stageStatuses: z.record(z.string(), z.string()),
+});
+
+export type WorkerStageDataResponse = z.infer<
+  typeof WorkerStageDataResponseSchema
+>;
 
 /** POST /api/worker/jobs/[id]/progress */
 export const WorkerProgressRequestSchema = z.strictObject({

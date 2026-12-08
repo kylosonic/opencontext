@@ -19,8 +19,10 @@ import httpx
 from oc_worker.errors import TransientFailure, current_abort
 from oc_worker.providers.http_status import (
     openai_compatible_headers,
+    provider_request_timeout,
     raise_for_provider_status,
 )
+from oc_worker.providers.vision.base import sniff_image_mime
 
 log = logging.getLogger("oc_worker.providers.vision")
 
@@ -48,11 +50,10 @@ def _parse_json_object(text: str) -> dict[str, Any]:
         if cleaned.startswith("json"):
             cleaned = cleaned[4:]
     start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start == -1 or end == -1 or end <= start:
+    if start == -1:
         raise TransientFailure("vision provider returned no JSON object")
     try:
-        parsed = json.loads(cleaned[start : end + 1])
+        parsed, _end = json.JSONDecoder().raw_decode(cleaned, start)
     except ValueError as exc:
         raise TransientFailure("vision provider returned invalid JSON") from exc
     if not isinstance(parsed, dict):
@@ -88,6 +89,7 @@ class OpenAICompatibleVisionProvider:
         if not self.models:
             raise ValueError("openai-compatible vision requires at least one model")
         self.session_id = session_id
+        self.timeout = timeout
         self.min_request_interval_seconds = max(0.0, min_request_interval_seconds)
         self._request_lock = threading.Lock()
         self._next_request_at = 0.0
@@ -115,6 +117,7 @@ class OpenAICompatibleVisionProvider:
             )
         payload = {
             "temperature": 0,
+            "max_tokens": 2_000,
             "messages": [
                 {"role": "system", "content": _SYSTEM_PROMPT},
                 {
@@ -122,7 +125,12 @@ class OpenAICompatibleVisionProvider:
                     "content": [
                         {
                             "type": "image_url",
-                            "image_url": {"url": f"data:image/jpeg;base64,{encoded}"},
+                            "image_url": {
+                                "url": (
+                                    f"data:{sniff_image_mime(frame_bytes)};"
+                                    f"base64,{encoded}"
+                                )
+                            },
                         },
                         {"type": "text", "text": user_text},
                     ],
@@ -164,6 +172,7 @@ class OpenAICompatibleVisionProvider:
                     f"{self.base_url}/chat/completions",
                     headers=headers,
                     json=request_payload,
+                    timeout=provider_request_timeout(self.timeout),
                 )
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 raise TransientFailure(f"vision request failed: {exc}") from exc
@@ -184,12 +193,12 @@ class OpenAICompatibleVisionProvider:
                 raise
             try:
                 body = response.json()
-                content = body["choices"][0]["message"]["content"]
+                content = _content_text(body["choices"][0]["message"]["content"])
             except (ValueError, KeyError, IndexError, TypeError) as exc:
                 raise TransientFailure(
                     "vision provider returned an unexpected body"
                 ) from exc
-            observation = _normalize(_parse_json_object(str(content)))
+            observation = _normalize(_parse_json_object(content))
             observation["model"] = model
             return observation
         assert last_rate_limit is not None
@@ -235,17 +244,22 @@ def _normalize(raw: dict[str, Any]) -> dict[str, Any]:
     if isinstance(design, str):
         design = {"summary": design}
     elif not isinstance(design, dict):
-        design = {}
+        design = {
+            f"note-{index + 1}": str(value)
+            for index, value in enumerate(design)
+            if isinstance(value, (str, int, float, bool))
+        }
     observation: dict[str, Any] = {
         "certainty": certainty,
-        "sceneTitle": raw.get("sceneTitle"),
-        "visualDescription": raw.get("visualDescription"),
+        "sceneTitle": _bounded_text(raw.get("sceneTitle"), 2_000),
+        "visualDescription": _bounded_text(raw.get("visualDescription"), 20_000),
         "uiElements": _string_list(raw.get("uiElements")),
         "visibleText": _string_list(raw.get("visibleText")),
         "interactions": interactions,
-        "layoutDescription": raw.get("layoutDescription"),
+        "layoutDescription": _bounded_text(raw.get("layoutDescription"), 20_000),
         "designObservations": {
-            str(key): str(value) for key, value in design.items()
+            str(key)[:256]: str(value)[:20_000]
+            for key, value in list(design.items())[:200]
         },
         "importantChanges": _string_list(raw.get("importantChanges")),
     }
@@ -256,5 +270,52 @@ def _normalize(raw: dict[str, Any]) -> dict[str, Any]:
 
 def _string_list(value: Any) -> list[Any]:
     if isinstance(value, str):
-        return [value] if value.strip() else []
-    return value if isinstance(value, list) else []
+        return [value[:20_000]] if value.strip() else []
+    if not isinstance(value, list):
+        if isinstance(value, (int, float, bool)):
+            return [str(value)]
+        return []
+    output: list[str] = []
+    for item in value[:1_000]:
+        if isinstance(item, str):
+            text = item
+        elif isinstance(item, dict):
+            text = next(
+                (
+                    str(item[key])
+                    for key in ("label", "text", "name", "title", "action", "value")
+                    if item.get(key) is not None
+                ),
+                "",
+            )
+        elif isinstance(item, (int, float, bool)):
+            text = str(item)
+        else:
+            text = ""
+        text = text.strip()
+        if text:
+            output.append(text[:20_000])
+    return output
+
+
+def _bounded_text(value: Any, limit: int) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, (str, int, float, bool)):
+        text = str(value).strip()
+        return text[:limit] if text else None
+    return None
+
+
+def _content_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return " ".join(
+            str(item.get("text") or "")
+            for item in value
+            if isinstance(item, dict)
+            and item.get("type") in (None, "text", "output_text")
+            and not item.get("thought")
+        ).strip()
+    return ""
