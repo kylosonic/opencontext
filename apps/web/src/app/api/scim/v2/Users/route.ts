@@ -1,4 +1,4 @@
-import { withErrorHandling } from "@/server/api-helpers";
+import { readJsonBody, withErrorHandling } from "@/server/api-helpers";
 import { prisma } from "@/server/db/prisma";
 import { consumeRateLimit, RATE_LIMITS } from "@/server/security/rate-limit";
 import {
@@ -55,26 +55,39 @@ export async function GET(request: Request): Promise<Response> {
       return scimErrorResponse(429, "SCIM rate limit exceeded");
     }
 
-    const filterEmail = parseScimUserNameFilter(
-      new URL(request.url).searchParams.get("filter"),
+    const url = new URL(request.url);
+    const filterEmail = parseScimUserNameFilter(url.searchParams.get("filter"));
+    const startIndex = Math.max(
+      1,
+      Number.parseInt(url.searchParams.get("startIndex") ?? "1", 10) || 1,
     );
-    const members = await prisma.workspaceMember.findMany({
-      where: {
-        workspaceId: authCtx.workspaceId,
-        ...(filterEmail ? { user: { email: filterEmail } } : {}),
-      },
+    const count = Math.min(
+      100,
+      Math.max(0, Number.parseInt(url.searchParams.get("count") ?? "100", 10) || 0),
+    );
+    const where = {
+      workspaceId: authCtx.workspaceId,
+      ...(filterEmail ? { user: { email: filterEmail } } : {}),
+    };
+    const [totalResults, members] = await Promise.all([
+      prisma.workspaceMember.count({ where }),
+      prisma.workspaceMember.findMany({
+      where,
       include: {
         user: true,
         customRole: { select: { id: true, name: true } },
       },
       orderBy: { createdAt: "asc" },
-    });
+      skip: startIndex - 1,
+      take: count,
+    }),
+    ]);
 
     const resources = members.map((member) => scimUserResource(member));
     return scimResponse({
       schemas: ["urn:ietf:params:scim:api:messages:2.0:ListResponse"],
-      totalResults: resources.length,
-      startIndex: 1,
+      totalResults,
+      startIndex,
       itemsPerPage: resources.length,
       Resources: resources,
     });
@@ -97,16 +110,18 @@ export async function POST(request: Request): Promise<Response> {
       return scimErrorResponse(429, "SCIM rate limit exceeded");
     }
 
-    let body: Record<string, unknown>;
-    try {
-      const parsed = (await request.json()) as unknown;
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return scimErrorResponse(400, "Invalid SCIM user payload", "invalidSyntax");
-      }
-      body = parsed as Record<string, unknown>;
-    } catch {
+    const parsedBody = await readJsonBody(request, 16_384);
+    if (!parsedBody.ok) {
       return scimErrorResponse(400, "Request body must be valid JSON", "invalidSyntax");
     }
+    if (
+      !parsedBody.value ||
+      typeof parsedBody.value !== "object" ||
+      Array.isArray(parsedBody.value)
+    ) {
+      return scimErrorResponse(400, "Invalid SCIM user payload", "invalidSyntax");
+    }
+    const body = parsedBody.value as Record<string, unknown>;
 
     const email = extractEmail(body);
     if (!email) {
@@ -129,11 +144,6 @@ export async function POST(request: Request): Promise<Response> {
             name: displayName ?? email.split("@")[0],
           },
         });
-      } else if (displayName && !user.name) {
-        user = await tx.user.update({
-          where: { id: user.id },
-          data: { name: displayName },
-        });
       }
 
       const existingMembership = await tx.workspaceMember.findUnique({
@@ -150,6 +160,7 @@ export async function POST(request: Request): Promise<Response> {
           workspaceId: authCtx.workspaceId,
           userId: user.id,
           role,
+          displayName,
         },
         include: {
           user: true,

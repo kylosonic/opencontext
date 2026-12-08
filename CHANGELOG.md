@@ -3,6 +3,32 @@
 All notable changes are documented here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## 0.1.4 - Unreleased
+
+- Completed the hardening and remediation waves across tenant isolation,
+  RBAC/SCIM, CSRF and security headers, upload transport, S3 media ranges,
+  outbound webhooks, connectors, URL imports, billing, retention, queue
+  termination, and evidence-search pagination.
+- Hardened the Python worker against hostile extraction inputs, provider
+  throttling and malformed responses, resume gaps, abort/deadline races,
+  PDF/FFmpeg subprocess escapes, unbounded captures, and schema overflows.
+  The 429 path now combines bounded inline retries, model fallback, pacing,
+  durable queue cooldown, and a larger but finite provider-quota budget.
+- Completed TypeScript/Python SDK parity and the screen-recorder, upload,
+  live-event, and evidence-search error/recovery paths.
+- Added locked `uv` dependency installation to the scheduled worker, a
+  separate fast operations job, longer 19-minute queue draining, hybrid frame
+  sampling, digest-pinned container inputs, hosted/GPU image builds, PostgreSQL
+  API/search/queue tests, Trivy image scanning, and real-browser Playwright
+  smoke coverage.
+- Added worker heartbeat-file health checks, optional Google/OIDC Compose auth,
+  persistent model-cache initialization, complete deployment environment
+  exposure, release-lock/package/SDK dependency validation, and an audited
+  zero-vulnerability npm lockfile.
+- Prepared the `@kylosonic/opencontext-sdk` package for its first npm release
+  and documented its one-time Trusted Publisher onboarding. The version is a
+  source release until the protected GitHub Environments approve publication.
+
 ## 0.1.3 - 2026-11-26
 
 - Added post-publication release verification for the exact PyPI and npm

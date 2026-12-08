@@ -3,6 +3,7 @@ import { deleteJob, getJob, renameJob } from "@/server/jobs";
 import { withErrorHandling } from "@/server/api-helpers";
 import { RATE_LIMITS } from "@/server/security/rate-limit";
 import {
+  assertJobWorkspaceScope,
   errorWithLimit,
   jsonWithLimit,
   noContentWithLimit,
@@ -44,16 +45,8 @@ export async function GET(_request: Request, context: RouteContext): Promise<Res
         authState.limit,
       );
     }
-    if (
-      authState.authType === "API_KEY" &&
-      result.job.workspaceId !== authState.workspaceId
-    ) {
-      return errorWithLimit(
-        "FORBIDDEN",
-        "API key cannot access this job",
-        authState.limit,
-      );
-    }
+    const scopeDenied = assertJobWorkspaceScope(authState, result.job);
+    if (scopeDenied) return scopeDenied;
     return jsonWithLimit(result.job, authState.limit);
   });
 }
@@ -81,6 +74,23 @@ export async function PATCH(
     if (!parsed.ok) return parsed.response;
 
     const { id } = await context.params;
+    const existing = await getJob(id, authState.userId);
+    if (existing.kind === "NOT_FOUND") {
+      return errorWithLimit("NOT_FOUND", "Job not found", authState.limit);
+    }
+    if (existing.kind === "FORBIDDEN") {
+      return errorWithLimit(
+        "FORBIDDEN",
+        "You don't have access to this job",
+        authState.limit,
+      );
+    }
+    const scopeDenied = assertJobWorkspaceScope(
+      authState,
+      existing.job,
+      "API key cannot update this job",
+    );
+    if (scopeDenied) return scopeDenied;
     const result = await renameJob(id, authState.userId, parsed.data.displayName);
     if (result.kind === "NOT_FOUND") {
       return errorWithLimit("NOT_FOUND", "Job not found", authState.limit);
@@ -96,16 +106,6 @@ export async function PATCH(
       return errorWithLimit(
         "VALIDATION_ERROR",
         "Job name must be 1–200 characters",
-        authState.limit,
-      );
-    }
-    if (
-      authState.authType === "API_KEY" &&
-      result.job.workspaceId !== authState.workspaceId
-    ) {
-      return errorWithLimit(
-        "FORBIDDEN",
-        "API key cannot update this job",
         authState.limit,
       );
     }
@@ -138,13 +138,12 @@ export async function DELETE(request: Request, context: RouteContext): Promise<R
           authState.limit,
         );
       }
-      if (existing.job.workspaceId !== authState.workspaceId) {
-        return errorWithLimit(
-          "FORBIDDEN",
-          "API key cannot delete this job",
-          authState.limit,
-        );
-      }
+      const scopeDenied = assertJobWorkspaceScope(
+        authState,
+        existing.job,
+        "API key cannot delete this job",
+      );
+      if (scopeDenied) return scopeDenied;
     }
     const result = await deleteJob(id, authState.userId);
     if (result.kind === "NOT_FOUND") {

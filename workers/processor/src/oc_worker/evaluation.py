@@ -76,7 +76,11 @@ def _set_metrics(expected: list[str], predicted: list[str]) -> dict[str, float |
     expected_set = {normalize_text(item) for item in expected if normalize_text(item)}
     predicted_set = {normalize_text(item) for item in predicted if normalize_text(item)}
     true_positive = len(expected_set & predicted_set)
-    precision = true_positive / len(predicted_set) if predicted_set else 1.0
+    precision = (
+        true_positive / len(predicted_set)
+        if predicted_set
+        else (0.0 if expected_set else 1.0)
+    )
     recall = true_positive / len(expected_set) if expected_set else 1.0
     f1 = (
         2 * precision * recall / (precision + recall)
@@ -111,8 +115,10 @@ def evaluate_context(
     expected_ocr = [str(item) for item in truth.get("ocrTexts") or []]
     expected_visual = [str(item) for item in truth.get("visualKeywords") or []]
     visual_text = _visual_search_text(payload)
+    visual_words = set(normalize_words(visual_text))
     visual_matches = {
-        keyword: normalize_text(keyword) in visual_text for keyword in expected_visual
+        keyword: all(word in visual_words for word in normalize_words(keyword))
+        for keyword in expected_visual
     }
     visual_recall = (
         round(sum(visual_matches.values()) / len(visual_matches), 4)

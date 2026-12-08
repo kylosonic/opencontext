@@ -31,4 +31,9 @@ These previously deferred capabilities are now implemented (`apps/web/src/app/do
 1. **Additional agent-specific integrations** beyond MCP, GitHub Actions, and the TypeScript/Python SDKs, such as chat-platform connectors.
 2. **Additional CLI distribution channels** beyond PyPI/`uvx`, such as signed standalone binaries or package-manager formulas.
 3. **Real-time streaming processing.**
-4. **Metered billing checkout** — self-service usage aggregation (`/app/usage`), idempotent recording, monthly JSON/CSV draft exports, and optional Stripe subscription Checkout/Billing Portal exist. Automatic metered usage submission, tax, final invoicing, and refund policy remain pending.
+4. **Billing operations** — self-service usage aggregation (`/app/usage`),
+   idempotent recording, monthly JSON/CSV draft exports, Stripe subscription
+   Checkout/Billing Portal, signed webhook synchronization, and automatic
+   metered invoice-item submission are implemented and tested in Stripe test
+   mode. Live mode, tax, refunds, dunning, final invoice issuance, and the
+   commercial policy for those operations remain operator decisions.

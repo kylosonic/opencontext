@@ -210,6 +210,11 @@ class Settings:
             0.0, min(32.0, _env_float("FRAME_DEDUP_PIXEL_RMS", 1.25))
         )
     )
+    frame_dedup_tile_rms: float = field(
+        default_factory=lambda: max(
+            0.0, min(64.0, _env_float("FRAME_DEDUP_TILE_RMS", 8.0))
+        )
+    )
     ocr_provider: str = field(
         default_factory=lambda: _env("OCR_PROVIDER", "vision") or "vision"
     )
@@ -250,7 +255,7 @@ class Settings:
     )
     plugins: str = field(default_factory=lambda: _env("OPENCONTEXT_PLUGINS", "") or "")
     load_entrypoint_plugins: bool = field(
-        default_factory=lambda: _env_bool("OPENCONTEXT_LOAD_ENTRYPOINT_PLUGINS", True)
+        default_factory=lambda: _env_bool("OPENCONTEXT_LOAD_ENTRYPOINT_PLUGINS", False)
     )
     worker_device: str = field(
         default_factory=lambda: (_env("WORKER_DEVICE", "auto") or "auto")

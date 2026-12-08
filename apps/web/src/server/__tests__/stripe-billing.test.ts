@@ -57,15 +57,17 @@ function subscriptionEvent(options: {
   scopeKey?: string;
   cancelAtPeriodEnd?: boolean;
   periodEnd?: number;
+  created?: number;
+  subscriptionId?: string;
 }): Record<string, unknown> {
   return {
     id: options.id,
     object: "event",
     api_version: "2026-11-18.endive",
-    created: 1_800_000_000,
+    created: options.created ?? 1_800_000_000,
     data: {
       object: {
-        id: "sub_opencontext",
+        id: options.subscriptionId ?? "sub_opencontext",
         object: "subscription",
         status: options.status ?? "active",
         customer: options.customer ?? "cus_opencontext",
@@ -326,6 +328,32 @@ describe("Stripe subscription flows", () => {
       return_url: "http://localhost:3000/app/usage",
     });
   });
+
+  it("allows a canceled account to subscribe again without creating a new customer", async () => {
+    const user = await createUser();
+    await prisma.billingAccount.create({
+      data: {
+        scopeKey: `user:${user.id}`,
+        userId: user.id,
+        stripeCustomerId: "cus_existing",
+        stripeSubscriptionId: "sub_canceled",
+        subscriptionStatus: "canceled",
+      },
+    });
+    const stripe = new Stripe(TEST_SECRET);
+    const customersCreate = vi.spyOn(stripe.customers, "create");
+    vi.spyOn(stripe.checkout.sessions, "create").mockResolvedValue({
+      url: "https://checkout.stripe.com/c/pay/resubscribe",
+    } as never);
+
+    expect(
+      await checkoutSessionForUser(user.id, { config: TEST_CONFIG, stripe }),
+    ).toEqual({
+      kind: "OK",
+      url: "https://checkout.stripe.com/c/pay/resubscribe",
+    });
+    expect(customersCreate).not.toHaveBeenCalled();
+  });
 });
 
 async function inputWorkspaceOverview(userId: string, workspaceId: string) {
@@ -410,6 +438,53 @@ describe("Stripe webhook synchronization", () => {
         stripe,
       }),
     ).toEqual({ kind: "INVALID_MODE" });
+  });
+
+  it("ignores an out-of-order event for an older subscription state", async () => {
+    const user = await createUser();
+    await prisma.billingAccount.create({
+      data: {
+        scopeKey: `user:${user.id}`,
+        userId: user.id,
+        stripeCustomerId: "cus_opencontext",
+      },
+    });
+    const stripe = new Stripe(TEST_SECRET);
+    const activePayload = JSON.stringify(
+      subscriptionEvent({
+        id: "evt_newer_active",
+        created: 1_800_000_200,
+        status: "active",
+        subscriptionId: "sub_new",
+      }),
+    );
+    const stalePayload = JSON.stringify(
+      subscriptionEvent({
+        id: "evt_older_canceled",
+        created: 1_800_000_100,
+        status: "canceled",
+        subscriptionId: "sub_old",
+      }),
+    );
+    for (const payload of [activePayload, stalePayload]) {
+      const signature = stripe.webhooks.generateTestHeaderString({
+        payload,
+        secret: TEST_WEBHOOK_SECRET,
+      });
+      await processStripeWebhook(payload, signature, {
+        config: TEST_CONFIG,
+        stripe,
+      });
+    }
+    expect(
+      await prisma.billingAccount.findUnique({
+        where: { scopeKey: `user:${user.id}` },
+      }),
+    ).toMatchObject({
+      stripeSubscriptionId: "sub_new",
+      subscriptionStatus: "active",
+      lastStripeEventCreated: 1_800_000_200,
+    });
   });
 
   it("serves authenticated status and configuration-safe billing APIs", async () => {

@@ -11,11 +11,12 @@ import argparse
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import sys
 import tempfile
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +35,12 @@ from oc_worker.errors import PermanentFailure, TransientFailure
 from oc_worker.evaluation import evaluate_context
 from oc_worker.ffmpeg import extract_audio, extract_frames, extract_image_frame, probe
 from oc_worker.frame_dedup import deduplicate_similar_frames
-from oc_worker.models import DetailLevel, OCRObservation, VisualObservation
+from oc_worker.models import (
+    DetailLevel,
+    OCRObservation,
+    VisualObservation,
+    enforce_analysis_limits,
+)
 from oc_worker.pdf import extract_pdf_pages
 from oc_worker.pipeline import (
     MAX_DURATION_SECONDS,
@@ -46,16 +52,52 @@ from oc_worker.pipeline import (
 from oc_worker.plugins import (
     apply_context_plugins,
     apply_frame_plugins,
+    describe_entry_points,
     describe_plugins,
     load_plugins,
     parse_plugin_specs,
 )
 from oc_worker.providers import build_ocr, build_text, build_transcription, build_vision
 from oc_worker.providers.http_status import provider_session
-from oc_worker.replay import replay_context
+from oc_worker.replay import replay_context, validate_context
 from oc_worker.sdk import OpenContextApiError, OpenContextClient, result_summary
 
 log = logging.getLogger("oc_worker.cli")
+
+
+@dataclass
+class AnalysisRuntime:
+    """Providers and plugins reused across one CLI batch."""
+
+    transcription: Any
+    vision: Any
+    ocr: Any
+    text: Any
+    plugins: list[Any] = field(default_factory=list)
+
+    def close(self) -> None:
+        seen: set[int] = set()
+        for provider in (self.transcription, self.vision, self.ocr, self.text):
+            client = getattr(provider, "_client", None)
+            if client is None or id(client) in seen:
+                continue
+            seen.add(id(client))
+            close = getattr(client, "close", None)
+            if callable(close):
+                close()
+
+
+def build_analysis_runtime(settings: Settings, *, needs_vision: bool) -> AnalysisRuntime:
+    return AnalysisRuntime(
+        transcription=build_transcription(settings),
+        vision=build_vision(settings) if needs_vision else None,
+        ocr=build_ocr(settings),
+        text=build_text(settings),
+        plugins=load_plugins(
+            parse_plugin_specs(settings.plugins),
+            include_entry_points=settings.load_entrypoint_plugins,
+        ),
+    )
 
 SUPPORTED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm", ".mkv"}
 SUPPORTED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
@@ -129,11 +171,12 @@ def run_doctor(
     )
 
 
-def analyze_file(
+def _analyze_file_impl(
     source: Path,
     settings: Settings,
     *,
     detail_level: DetailLevel = DetailLevel.MEDIUM,
+    runtime: AnalysisRuntime,
 ) -> tuple[str, dict[str, Any]]:
     """Analyze one local video, image set, or PDF and return Markdown/JSON."""
     if not source.is_file():
@@ -155,17 +198,25 @@ def analyze_file(
         if not probed.get("video_present"):
             raise PermanentFailure(NOT_A_VIDEO_MESSAGE)
         duration_value = probed.get("duration")
-        if duration_value is None or float(duration_value) > MAX_DURATION_SECONDS:
+        duration = float(duration_value) if duration_value is not None else math.nan
+        if (
+            not math.isfinite(duration)
+            or duration <= 0
+            or duration > MAX_DURATION_SECONDS
+        ):
             raise PermanentFailure(TOO_LONG_MESSAGE)
-        duration = float(duration_value)
     elif source_kind == "audio":
         probed = probe(str(source), settings.ffmpeg_path or None)
         if not probed.get("audio_present"):
             raise PermanentFailure(NOT_AN_AUDIO_MESSAGE)
         duration_value = probed.get("duration")
-        if duration_value is None or float(duration_value) > MAX_DURATION_SECONDS:
+        duration = float(duration_value) if duration_value is not None else math.nan
+        if (
+            not math.isfinite(duration)
+            or duration <= 0
+            or duration > MAX_DURATION_SECONDS
+        ):
             raise PermanentFailure("Audio is longer than the 30-minute limit")
-        duration = float(duration_value)
     elif source_kind == "image":
         probed = probe(str(source), settings.ffmpeg_path or None)
         if not probed.get("video_present"):
@@ -181,11 +232,11 @@ def analyze_file(
     else:
         probed = {"video_present": True, "audio_present": False}
 
-    transcription = build_transcription(settings)
     needs_vision = source_kind != "audio"
-    vision = build_vision(settings) if needs_vision else None
-    ocr_provider = build_ocr(settings)
-    text = build_text(settings)
+    transcription = runtime.transcription
+    vision = runtime.vision
+    ocr_provider = runtime.ocr
+    text = runtime.text
     if needs_vision and vision is None:
         raise PermanentFailure(
             f"No vision provider configured (VISION_PROVIDER={settings.vision_provider})"
@@ -243,8 +294,11 @@ def analyze_file(
                 for page in extract_pdf_pages(source, workdir / "pages")
             ]
         elif source_kind == "video":
+            candidate_limit = aggregation.candidate_frame_ceiling(
+                settings.vision_max_frames
+            )
             frame_fps = aggregation.target_frame_fps(
-                duration, detail_level, settings.vision_max_frames
+                duration, detail_level, candidate_limit
             )
             sampling_kwargs = (
                 {
@@ -258,7 +312,7 @@ def analyze_file(
                 str(source),
                 workdir / "frames",
                 fps=frame_fps,
-                max_frames=settings.vision_max_frames,
+                max_frames=candidate_limit,
                 ffmpeg_path=settings.ffmpeg_path or None,
                 **sampling_kwargs,
             )
@@ -275,11 +329,8 @@ def analyze_file(
                 )
         else:
             frames = []
-        selected_frames = aggregation.limit_frames(frames, settings.vision_max_frames)
-        active_plugins = load_plugins(
-            parse_plugin_specs(settings.plugins),
-            include_entry_points=settings.load_entrypoint_plugins,
-        )
+        selected_frames = list(frames)
+        active_plugins = runtime.plugins
         if active_plugins:
             selected_frames = apply_frame_plugins(
                 active_plugins,
@@ -289,6 +340,7 @@ def analyze_file(
                     "durationSec": float(duration),
                     "sourceName": source.name,
                 },
+                workdir,
             )
         frames_before_dedup = len(selected_frames)
         if source_kind == "video" and settings.frame_sampling_mode == "hybrid":
@@ -296,6 +348,7 @@ def analyze_file(
                 selected_frames,
                 max_hash_distance=settings.frame_dedup_hash_distance,
                 max_rms=settings.frame_dedup_pixel_rms,
+                max_tile_rms=settings.frame_dedup_tile_rms,
             )
             selected_frames = dedup.frames
             if dedup.fingerprint_errors:
@@ -303,6 +356,9 @@ def analyze_file(
                     "stage=ANALYZING frame_dedup_fingerprint_errors=%d",
                     dedup.fingerprint_errors,
                 )
+        selected_frames = aggregation.limit_frames(
+            selected_frames, settings.vision_max_frames
+        )
         frames_saved = frames_before_dedup - len(selected_frames)
         log.info(
             "stage=ANALYZING frames_selected=%d frames_deduplicated=%d "
@@ -315,7 +371,13 @@ def analyze_file(
         observations = []
         ocr = []
         for frame in selected_frames:
-            timestamp = float(frame["timestamp"])
+            timestamp = max(
+                0.0,
+                min(
+                    float(frame["timestamp"]),
+                    float(duration) if duration > 0 else math.inf,
+                ),
+            )
             if (
                 frame.get("sourceKind") == "video"
                 and not frame.get("boundedSampling")
@@ -391,6 +453,7 @@ def analyze_file(
                         )
                     )
 
+        observations, ocr = enforce_analysis_limits(observations, ocr)
         timeline = aggregation.build_timeline(observations, float(duration))
         markdown, payload = context.build_context(
             source_name=source.name,
@@ -417,7 +480,40 @@ def analyze_file(
         )
         if active_plugins:
             payload, markdown = apply_context_plugins(active_plugins, payload, markdown)
+            report = validate_context(payload)
+            if not report["ok"]:
+                first = (report.get("errors") or [{}])[0]
+                raise PermanentFailure(
+                    "Context plugin produced invalid output: "
+                    f"{first.get('path', 'payload')}: {first.get('message', 'invalid schema')}"
+                )
         return markdown, payload
+
+
+def analyze_file(
+    source: Path,
+    settings: Settings,
+    *,
+    detail_level: DetailLevel = DetailLevel.MEDIUM,
+    runtime: AnalysisRuntime | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Analyze one file, reusing an optional batch runtime and closing owned clients."""
+    owned = runtime is None
+    if runtime is None:
+        runtime = build_analysis_runtime(
+            settings,
+            needs_vision=source.suffix.lower() not in SUPPORTED_AUDIO_EXTENSIONS,
+        )
+    try:
+        return _analyze_file_impl(
+            source,
+            settings,
+            detail_level=detail_level,
+            runtime=runtime,
+        )
+    finally:
+        if owned:
+            runtime.close()
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -616,6 +712,27 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Wait for a terminal job state before printing the result.",
     )
+    status = cloud_sub.add_parser("status", help="Print one job's current state")
+    status.add_argument("job_id")
+    status.add_argument("--api-key")
+    status.add_argument("--base-url")
+    cloud_list = cloud_sub.add_parser("list", help="List accessible jobs")
+    cloud_list.add_argument("--api-key")
+    cloud_list.add_argument("--base-url")
+    cloud_list.add_argument("--query")
+    cloud_list.add_argument("--status")
+    cloud_list.add_argument("--workspace")
+    cloud_list.add_argument("--source-kind")
+    export = cloud_sub.add_parser("export", help="Export a completed job")
+    export.add_argument("job_id")
+    export.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    export.add_argument("--out", type=Path)
+    export.add_argument("--api-key")
+    export.add_argument("--base-url")
+    delete = cloud_sub.add_parser("delete", help="Delete one accessible job")
+    delete.add_argument("job_id")
+    delete.add_argument("--api-key")
+    delete.add_argument("--base-url")
     return parser
 
 
@@ -705,6 +822,63 @@ def _cmd_cloud_submit(args: argparse.Namespace, settings: Settings) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(result_summary(job))
+    return 0
+
+
+def _cloud_values(args: argparse.Namespace, settings: Settings) -> tuple[str, str]:
+    api_key = args.api_key or os.getenv("OPENCONTEXT_API_KEY")
+    base_url = (
+        args.base_url
+        or os.getenv("OPENCONTEXT_API_URL")
+        or settings.worker_api_url
+    )
+    if not api_key:
+        raise ValueError("provide --api-key or OPENCONTEXT_API_KEY")
+    return base_url, api_key
+
+
+def _cmd_cloud_other(args: argparse.Namespace, settings: Settings) -> int:
+    try:
+        base_url, api_key = _cloud_values(args, settings)
+        with OpenContextClient(base_url, api_key) as client:
+            if args.cloud_action == "status":
+                payload: object = client.get_job(args.job_id)
+            elif args.cloud_action == "list":
+                payload = client.list_jobs(
+                    q=args.query,
+                    status=args.status,
+                    workspace_id=args.workspace,
+                    source_kind=args.source_kind,
+                )
+            elif args.cloud_action == "export":
+                payload = (
+                    client.export_markdown(args.job_id)
+                    if args.format == "markdown"
+                    else client.export_json(args.job_id)
+                )
+            elif args.cloud_action == "delete":
+                client.delete_job(args.job_id)
+                payload = {"id": args.job_id, "status": "deleted"}
+            else:
+                raise ValueError(f"Unknown cloud action: {args.cloud_action}")
+    except (OSError, ValueError, TimeoutError, OpenContextApiError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.cloud_action == "export" and args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(payload, str):
+            args.out.write_text(payload, encoding="utf-8")
+        else:
+            args.out.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True),
+                encoding="utf-8",
+            )
+        log.info("Wrote %s", args.out)
+    elif isinstance(payload, str):
+        print(payload, end="" if payload.endswith("\n") else "\n")
+    else:
+        print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
     return 0
 
 
@@ -806,38 +980,51 @@ def _cmd_analyze(args: argparse.Namespace, base: Settings) -> int:
         output_dir.mkdir(parents=True, exist_ok=True)
         used: set[str] = set()
         results: list[dict[str, Any]] = []
-        for video in videos:
-            base_name = _output_base(output_dir, video, used)
-            markdown_path = base_name.parent / f"{base_name.name}.md"
-            json_path = base_name.parent / f"{base_name.name}.json"
-            try:
-                markdown, payload = analyze_file(
-                    video, settings, detail_level=detail_level
-                )
-                markdown_path.write_text(markdown, encoding="utf-8")
-                json_path.write_text(
-                    json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True),
-                    encoding="utf-8",
-                )
-            except (PermanentFailure, TransientFailure, RuntimeError, ValueError) as exc:
-                log.error("%s: %s", video, exc)
+        runtime = build_analysis_runtime(
+            settings,
+            needs_vision=any(
+                video.suffix.lower() not in SUPPORTED_AUDIO_EXTENSIONS
+                for video in videos
+            ),
+        )
+        try:
+            for video in videos:
+                base_name = _output_base(output_dir, video, used)
+                markdown_path = base_name.parent / f"{base_name.name}.md"
+                json_path = base_name.parent / f"{base_name.name}.json"
+                try:
+                    markdown, payload = analyze_file(
+                        video,
+                        settings,
+                        detail_level=detail_level,
+                        runtime=runtime,
+                    )
+                    markdown_path.write_text(markdown, encoding="utf-8")
+                    json_path.write_text(
+                        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True),
+                        encoding="utf-8",
+                    )
+                except (PermanentFailure, TransientFailure, RuntimeError, ValueError) as exc:
+                    log.error("%s: %s", video, exc)
+                    results.append(
+                        {
+                            "input": str(video),
+                            "status": "failed",
+                            "error": str(exc),
+                        }
+                    )
+                    continue
                 results.append(
                     {
                         "input": str(video),
-                        "status": "failed",
-                        "error": str(exc),
+                        "status": "ok",
+                        "markdown": str(markdown_path),
+                        "json": str(json_path),
+                        "evidenceCount": len(payload.get("evidence") or []),
                     }
                 )
-                continue
-            results.append(
-                {
-                    "input": str(video),
-                    "status": "ok",
-                    "markdown": str(markdown_path),
-                    "json": str(json_path),
-                    "evidenceCount": len(payload.get("evidence") or []),
-                }
-            )
+        finally:
+            runtime.close()
 
         succeeded = sum(item["status"] == "ok" for item in results)
         summary = {
@@ -898,13 +1085,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "plugins" and args.plugins_action == "list":
         specs = parse_plugin_specs([base.plugins, *list(args.plugins or [])])
         try:
-            loaded = load_plugins(
-                specs, include_entry_points=base.load_entrypoint_plugins
-            )
+            loaded = load_plugins(specs, include_entry_points=False)
         except (ImportError, ValueError, RuntimeError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
-        items = describe_plugins(loaded)
+        items = describe_entry_points() + describe_plugins(loaded)
         if args.json_output:
             print(json.dumps({"plugins": items}, sort_keys=True))
         elif not items:
@@ -916,8 +1101,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "analyze":
         return _cmd_analyze(args, base)
-    if args.command == "cloud" and args.cloud_action == "submit":
-        return _cmd_cloud_submit(args, base)
+    if args.command == "cloud":
+        if args.cloud_action == "submit":
+            return _cmd_cloud_submit(args, base)
+        return _cmd_cloud_other(args, base)
     return 2
 
 

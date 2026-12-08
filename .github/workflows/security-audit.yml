@@ -52,8 +52,55 @@ jobs:
 
       - name: Install pip-audit and worker runtime dependencies
         run: |
-          python -m pip install --upgrade pip pip-audit
-          pip install "./workers/processor"
+          python -m pip install --upgrade pip "pip-audit==2.10.1"
+          python -m pip install "./workers/processor[local,agent]"
 
-      - name: Audit Python packages
-        run: pip-audit --desc on
+      - name: Audit worker plus local and agent extras
+        run: pip-audit --desc on --local
+
+  container-audit:
+    name: Container vulnerability scan (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: web-hosted
+            dockerfile: docker/web-hosted.Dockerfile
+          - name: worker-hosted
+            dockerfile: docker/worker-hosted.Dockerfile
+          - name: worker-cli
+            dockerfile: docker/worker.Dockerfile
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build image for scanning
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: false
+          load: true
+          tags: opencontext-${{ matrix.name }}:audit
+          cache-from: type=gha,scope=security-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=security-${{ matrix.name }}
+
+      - name: Scan image with Trivy
+        env:
+          IMAGE_REF: opencontext-${{ matrix.name }}:audit
+        run: |
+          docker run --rm \
+            --volume /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.65.0@sha256:a22415a38938a56c379387a8163fcb0ce38b10ace73e593475d3658d578b2436 \
+            image \
+            --scanners vuln \
+            --severity HIGH,CRITICAL \
+            --ignore-unfixed \
+            --exit-code 1 \
+            --format table \
+            "$IMAGE_REF"

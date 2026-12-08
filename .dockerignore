@@ -4,6 +4,8 @@
 .codex
 .tmp
 .artifacts
+.dsh-import
+.opencode
 .venv
 **/.venv
 **/__pycache__
@@ -12,11 +14,16 @@
 **/node_modules
 **/.next
 **/*.db
+**/*.sqlite*
 **/.env
 **/.env.*
 **/.test-storage
 **/test.db
+**/*.egg-info
+**/dist
+**/*.tsbuildinfo
 *.log
 MASTER*
 apps/web/storage
+apps/web/prisma/.generated
 docs

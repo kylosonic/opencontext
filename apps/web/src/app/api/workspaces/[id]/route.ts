@@ -86,6 +86,20 @@ export async function DELETE(
         authState.limit,
       );
     }
+    if (result.kind === "ACTIVE_SUBSCRIPTION") {
+      return errorWithLimit(
+        "ACTIVE_SUBSCRIPTION",
+        "Cancel the active team subscription before deleting this team",
+        authState.limit,
+      );
+    }
+    if (result.kind === "STORAGE_ERROR") {
+      return errorWithLimit(
+        "STORAGE_UNAVAILABLE",
+        "Team storage could not be cleaned up; retry the deletion",
+        authState.limit,
+      );
+    }
     return noContentWithLimit(authState.limit);
   });
 }

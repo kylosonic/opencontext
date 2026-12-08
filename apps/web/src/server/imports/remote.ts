@@ -1,13 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { Readable } from "node:stream";
-import type { DetailLevel } from "@kylosonic/opencontext-schemas";
-import { extensionForMime } from "@/lib/media-formats";
+import { UPLOAD_LIMITS, type DetailLevel } from "@kylosonic/opencontext-schemas";
+import { extensionForMime, sizeLimitForKind } from "@/lib/media-formats";
 import { prisma } from "@/server/db/prisma";
 import { completeUpload, createUploadIntent, getUploadIntent } from "@/server/uploads";
 import { storage } from "@/server/storage";
 import { canContributeToWorkspace } from "@/server/workspaces";
-import { validateUpload } from "@/server/validation/upload";
+import { sanitizeDisplayName, validateUpload } from "@/server/validation/upload";
 import { isPrivateIp, RemoteImportError, resolvePublicHost } from "./ssrf";
 
 export { isPrivateIp, RemoteImportError, resolvePublicHost };
@@ -135,7 +136,8 @@ export function safeFilename(
  */
 function boundedStream(
   source: Readable,
-  expectedBytes: number,
+  maxBytes: number,
+  expectedBytes: number | null,
 ): ReadableStream<Uint8Array> {
   let received = 0;
   let settled = false;
@@ -158,7 +160,7 @@ function boundedStream(
       source.on("data", (chunk: Buffer) => {
         if (settled) return;
         received += chunk.byteLength;
-        if (received > expectedBytes) {
+        if (received > maxBytes) {
           settled = true;
           clearTimer();
           source.destroy();
@@ -174,7 +176,7 @@ function boundedStream(
         if (settled) return;
         settled = true;
         clearTimer();
-        if (received !== expectedBytes) {
+        if (expectedBytes !== null && received !== expectedBytes) {
           controller.error(new Error("REMOTE_LENGTH_MISMATCH"));
           return;
         }
@@ -220,14 +222,9 @@ export async function importRemoteUrl(input: UrlImportInput): Promise<{ jobId: s
   const opened = await openPublicUrl(input.url);
   const { response, finalUrl } = opened;
   const rawLength = response.headers["content-length"];
-  const sizeBytes = Number(Array.isArray(rawLength) ? rawLength[0] : rawLength);
-  if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) {
-    response.destroy();
-    throw new RemoteImportError(
-      "VALIDATION_ERROR",
-      "The remote server must provide a positive Content-Length",
-    );
-  }
+  const parsedLength = Number(Array.isArray(rawLength) ? rawLength[0] : rawLength);
+  const declaredSize =
+    Number.isSafeInteger(parsedLength) && parsedLength > 0 ? parsedLength : null;
   const contentTypeHeader = response.headers["content-type"];
   const contentType = (
     Array.isArray(contentTypeHeader) ? contentTypeHeader[0] : contentTypeHeader ?? ""
@@ -241,7 +238,11 @@ export async function importRemoteUrl(input: UrlImportInput): Promise<{ jobId: s
     contentType,
     Array.isArray(dispositionHeader) ? dispositionHeader[0] ?? "" : dispositionHeader ?? "",
   );
-  const validation = validateUpload(filename, sizeBytes, contentType);
+  const validation = validateUpload(
+    filename,
+    declaredSize ?? 1,
+    contentType,
+  );
   if (!validation.ok) {
     response.destroy();
     throw new RemoteImportError(
@@ -250,10 +251,66 @@ export async function importRemoteUrl(input: UrlImportInput): Promise<{ jobId: s
     );
   }
 
+  if (declaredSize === null) {
+    const tempKey = `incoming/remote-${randomUUID()}.${validation.extension}`;
+    const maxBytes = sizeLimitForKind(validation.kind);
+    let storedSize = 0;
+    try {
+      const stored = await storage.putBounded(
+        tempKey,
+        boundedStream(response, maxBytes, null),
+        { maxBytes, contentType: validation.mime },
+      );
+      storedSize = stored.sizeBytes;
+      if (storedSize <= 0) {
+        throw new RemoteImportError("FETCH_FAILED", "Remote media was empty");
+      }
+      const actualValidation = validateUpload(filename, storedSize, validation.mime);
+      if (!actualValidation.ok) {
+        throw new RemoteImportError("VALIDATION_ERROR", actualValidation.message);
+      }
+      const expiresAt = new Date(Date.now() + UPLOAD_LIMITS.intentTtlSec * 1000);
+      const intent = await prisma.uploadIntent.create({
+        data: {
+          userId: input.userId,
+          workspaceId: input.workspaceId ?? null,
+          tempKey,
+          filename: sanitizeDisplayName(filename),
+          sourceExt: actualValidation.extension,
+          sizeBytes: storedSize,
+          mime: actualValidation.mime,
+          detailLevel: input.detailLevel,
+          expiresAt,
+        },
+      });
+      const completed = await completeUpload(intent.id, input.userId);
+      if (completed.kind === "OK") return { jobId: completed.job.id };
+      throw new RemoteImportError(
+        completed.kind === "INVALID_CONTENT" ? "VALIDATION_ERROR" : "FETCH_FAILED",
+        completed.kind === "INVALID_CONTENT"
+          ? completed.message
+          : "The remote file could not be completed as an upload",
+      );
+    } catch (error) {
+      response.destroy();
+      await storage.delete(tempKey).catch(() => undefined);
+      await prisma.uploadIntent.deleteMany({ where: { tempKey } });
+      if (error instanceof RemoteImportError) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes("STORAGE_TOO_LARGE") || message.includes("REMOTE_TOO_LARGE")) {
+        throw new RemoteImportError("TOO_LARGE", "Remote media exceeds the upload limit");
+      }
+      if (message.includes("REMOTE_TIMEOUT")) {
+        throw new RemoteImportError("FETCH_FAILED", "Remote media download timed out");
+      }
+      throw new RemoteImportError("FETCH_FAILED", "Could not download the remote media");
+    }
+  }
+
   const intent = await createUploadIntent({
     userId: input.userId,
     filename,
-    sizeBytes,
+    sizeBytes: declaredSize,
     mime: validation.mime,
     detailLevel: input.detailLevel,
     ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
@@ -270,8 +327,8 @@ export async function importRemoteUrl(input: UrlImportInput): Promise<{ jobId: s
   try {
     await storage.put(
       lookup.intent.tempKey,
-      boundedStream(response, sizeBytes),
-      { sizeBytes, contentType: validation.mime },
+      boundedStream(response, declaredSize, declaredSize),
+      { sizeBytes: declaredSize, contentType: validation.mime },
     );
     const completed = await completeUpload(intent.uploadId, input.userId);
     if (completed.kind === "OK") return { jobId: completed.job.id };

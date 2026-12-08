@@ -81,8 +81,16 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-opencontext}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-opencontext}?schema=public
       AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET}
       AUTH_TRUST_HOST: ${AUTH_TRUST_HOST:-true}
-      AUTH_GITHUB_ID: ${AUTH_GITHUB_ID:?set AUTH_GITHUB_ID}
-      AUTH_GITHUB_SECRET: ${AUTH_GITHUB_SECRET:?set AUTH_GITHUB_SECRET}
+      AUTH_GITHUB_ID: ${AUTH_GITHUB_ID:-}
+      AUTH_GITHUB_SECRET: ${AUTH_GITHUB_SECRET:-}
+      AUTH_GOOGLE_ID: ${AUTH_GOOGLE_ID:-}
+      AUTH_GOOGLE_SECRET: ${AUTH_GOOGLE_SECRET:-}
+      AUTH_OIDC_ID: ${AUTH_OIDC_ID:-}
+      AUTH_OIDC_SECRET: ${AUTH_OIDC_SECRET:-}
+      AUTH_OIDC_ISSUER: ${AUTH_OIDC_ISSUER:-}
+      AUTH_OIDC_NAME: ${AUTH_OIDC_NAME:-Enterprise SSO}
+      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:-}
+      DATA_ENCRYPTION_KEY_PREVIOUS: ${DATA_ENCRYPTION_KEY_PREVIOUS:-}
       DEV_AUTH_ENABLED: ${DEV_AUTH_ENABLED:-false}
       STORAGE_PROVIDER: ${STORAGE_PROVIDER:-s3}
       STORAGE_S3_ENDPOINT: ${STORAGE_S3_ENDPOINT:?set STORAGE_S3_ENDPOINT}
@@ -97,7 +105,26 @@ services:
       GITHUB_WORKER_DISPATCH_TIMEOUT_MS: ${GITHUB_WORKER_DISPATCH_TIMEOUT_MS:-3000}
       APP_BASE_URL: ${APP_BASE_URL:?set APP_BASE_URL}
       RATE_LIMIT_BACKEND: database
+      RATE_LIMIT_FAILURE_MODE: ${RATE_LIMIT_FAILURE_MODE:-closed}
+      TRUST_PROXY: ${TRUST_PROXY:-}
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
+      DB_POOL_MAX: ${DB_POOL_MAX:-10}
+      DB_POOL_IDLE_TIMEOUT_MS: ${DB_POOL_IDLE_TIMEOUT_MS:-10000}
+      DB_POOL_CONNECTION_TIMEOUT_MS: ${DB_POOL_CONNECTION_TIMEOUT_MS:-5000}
+      RETENTION_COMPLETED_DAYS: ${RETENTION_COMPLETED_DAYS:-14}
+      RETENTION_INCOMPLETE_DAYS: ${RETENTION_INCOMPLETE_DAYS:-7}
+      BILLING_ANALYSIS_MICROS_PER_SECOND: ${BILLING_ANALYSIS_MICROS_PER_SECOND:-0}
+      BILLING_STILL_JOB_MICROS: ${BILLING_STILL_JOB_MICROS:-0}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
+      STRIPE_USAGE_BILLING_ENABLED: ${STRIPE_USAGE_BILLING_ENABLED:-false}
+      STRIPE_ALLOW_LIVE_MODE: ${STRIPE_ALLOW_LIVE_MODE:-false}
       OPS_API_TOKEN: ${OPS_API_TOKEN:?set OPS_API_TOKEN}
+      OPS_QUEUE_AGE_MINUTES: ${OPS_QUEUE_AGE_MINUTES:-15}
+      OPS_WORKER_CLAIM_MINUTES: ${OPS_WORKER_CLAIM_MINUTES:-10}
+      OPS_JOB_RUNTIME_MINUTES: ${OPS_JOB_RUNTIME_MINUTES:-30}
+      OPS_FAILURE_LOOKBACK_MINUTES: ${OPS_FAILURE_LOOKBACK_MINUTES:-60}
     ports:
       - "${OPENCONTEXT_WEB_BIND:-0.0.0.0}:${OPENCONTEXT_WEB_PORT:-3000}:3000"
     depends_on:
@@ -162,6 +189,8 @@ services:
       VISION_REQUEST_INTERVAL_SECONDS: ${VISION_REQUEST_INTERVAL_SECONDS:-5}
       VISION_CONCURRENCY: ${VISION_CONCURRENCY:-1}
       VISION_MAX_FRAMES: ${VISION_MAX_FRAMES:-60}
+      FRAME_SAMPLING_MODE: ${FRAME_SAMPLING_MODE:-hybrid}
+      SCENE_CHANGE_THRESHOLD: ${SCENE_CHANGE_THRESHOLD:-0.25}
       OCR_PROVIDER: ${OCR_PROVIDER:-vision}
       OCR_LANGUAGE: ${OCR_LANGUAGE:-eng}
       TEXT_PROVIDER: template
@@ -169,7 +198,7 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENCODE_API_KEY: ${OPENCODE_API_KEY:-}
       GEMINI_BASE_URL: ${GEMINI_BASE_URL:-https://generativelanguage.googleapis.com/v1beta}
-      GEMINI_API_KEY: ${OPENCONTEXT_DEMO_GEMINI_API_KEY:-${GEMINI_API_KEY:-}}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       HF_HOME: /models
       HOME: /tmp
       TMPDIR: /tmp
@@ -179,8 +208,25 @@ services:
     depends_on:
       web:
         condition: service_healthy
+      worker-cache-init:
+        condition: service_completed_successfully
     restart: unless-stopped
     stop_grace_period: 130s
+
+  worker-cache-init:
+    build:
+      context: ..
+      dockerfile: docker/worker-hosted.Dockerfile
+    user: "0:0"
+    entrypoint: ["sh", "-c"]
+    command:
+      [
+        "mkdir -p /models/hub && chown -R 10001:10001 /models && exec setpriv --reuid=10001 --regid=10001 --clear-groups python -c \"import os; assert os.stat('/models').st_uid == 10001; p='/models/.write-test'; open(p, 'w').close(); os.remove(p)\"",
+      ]
+    volumes:
+      - worker-models:/models
+    network_mode: none
+    restart: "no"
 
 volumes:
   postgres-data:

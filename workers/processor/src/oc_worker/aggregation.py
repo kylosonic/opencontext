@@ -86,6 +86,12 @@ def limit_frames(
     return [frames[index] for index in indices]
 
 
+def candidate_frame_ceiling(max_frames: int) -> int:
+    """Extract extra candidates so local dedup does not waste the vision budget."""
+    bounded = max(1, int(max_frames))
+    return min(900, max(bounded, bounded * 3))
+
+
 def _strip_title(scene_title: str | None) -> str | None:
     """Scene title trimmed; None when the observation is untitled."""
     if scene_title is None:
@@ -110,7 +116,12 @@ def _group_observations(
         if groups:
             current = groups[-1]
             current_title = _strip_title(current[-1].sceneTitle)
-            if current_title is not None and title == current_title:
+            same_source = (
+                current[-1].sourceIndex is None
+                or obs.sourceIndex is None
+                or current[-1].sourceIndex == obs.sourceIndex
+            )
+            if current_title is not None and title == current_title and same_source:
                 current.append(obs)
                 continue
         groups.append([obs])

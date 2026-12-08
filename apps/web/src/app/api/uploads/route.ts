@@ -6,7 +6,7 @@ import {
   RATE_LIMITS,
 } from "@/server/security/rate-limit";
 import {
-  errorWithLimit,
+  assertWorkspaceScope,
   requireAuthWithLimit,
 } from "@/server/session-guard";
 import { createUploadIntent } from "@/server/uploads";
@@ -35,17 +35,12 @@ export async function POST(request: Request): Promise<Response> {
     if (!parsed.success) {
       return errorResponse("VALIDATION_ERROR", "Upload intent data is invalid");
     }
-    if (
-      authState.authType === "API_KEY" &&
-      parsed.data.workspaceId !== undefined &&
-      parsed.data.workspaceId !== authState.workspaceId
-    ) {
-      return errorWithLimit(
-        "FORBIDDEN",
-        "API key cannot upload to that team",
-        authState.limit,
-      );
-    }
+    const scopeDenied = assertWorkspaceScope(
+      authState,
+      parsed.data.workspaceId ?? null,
+      "API key cannot upload to that team",
+    );
+    if (scopeDenied) return scopeDenied;
     const workspaceId =
       authState.authType === "API_KEY"
         ? (authState.workspaceId ?? undefined)

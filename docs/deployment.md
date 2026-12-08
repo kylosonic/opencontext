@@ -7,6 +7,7 @@ Use a persistent PostgreSQL database and S3-compatible object storage.
 ```bash
 export DATABASE_URL='postgresql://user:password@host:5432/opencontext'
 export AUTH_SECRET='a-long-random-secret'
+export DATA_ENCRYPTION_KEY='a-separate-long-random-secret'
 export AUTH_GITHUB_ID='...'
 export AUTH_GITHUB_SECRET='...'
 export STORAGE_PROVIDER='s3'
@@ -503,8 +504,24 @@ The repository ships two persistent worker definitions built from
   `fly.toml`; keep host-level isolation and the non-root image intact.
 
 Before applying either definition, set those three secrets and confirm the
-selected plan supports background workers and persistent disks/volumes. After
-the first deploy, verify:
+selected plan supports background workers and persistent disks/volumes. Both
+definitions enable `FRAME_SAMPLING_MODE=hybrid`. Provider selection is
+host-configurable: Render prompts for the `sync: false` provider variables, and
+Fly accepts overrides without an image rebuild, for example:
+
+```bash
+fly secrets set \
+  TRANSCRIPTION_PROVIDER=faster_whisper \
+  VISION_PROVIDER=openai_compatible \
+  VISION_MODEL=your-image-capable-model \
+  OPENAI_BASE_URL=https://provider.example/v1
+```
+
+The hosted worker health check reads `/tmp/oc-worker-health`, which is touched
+at each idle heartbeat. A stale file correctly marks a wedged process
+unhealthy instead of merely confirming that PID 1 has a command line.
+
+After the first deploy, verify:
 
 ```bash
 curl -fsS "$WORKER_API_URL/api/health/ready"

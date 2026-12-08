@@ -70,12 +70,35 @@ def pixel_rms(left: bytes, right: bytes) -> float:
     return math.sqrt(squared / len(left))
 
 
+def tile_max_rms(left: bytes, right: bytes, *, width: int = 64, tile: int = 8) -> float:
+    """Largest RMS in a small image tile, preserving local UI changes."""
+    if len(left) != len(right) or not left or width <= 0 or tile <= 0:
+        return math.inf
+    row_bytes = width * 3
+    height = len(left) // row_bytes
+    maximum = 0.0
+    for top in range(0, height, tile):
+        for left_x in range(0, width, tile):
+            squared = 0
+            samples = 0
+            for y in range(top, min(height, top + tile)):
+                start = y * row_bytes + left_x * 3
+                end = y * row_bytes + min(width, left_x + tile) * 3
+                for a, b in zip(left[start:end], right[start:end], strict=True):
+                    squared += (a - b) ** 2
+                    samples += 1
+            if samples:
+                maximum = max(maximum, math.sqrt(squared / samples))
+    return maximum
+
+
 def is_near_duplicate(
     previous: FrameFingerprint,
     current: FrameFingerprint,
     *,
     max_hash_distance: int = 2,
     max_rms: float = 1.25,
+    max_tile_rms: float = 8.0,
 ) -> bool:
     """Return true only when both perceptual and pixel checks are close."""
     return (
@@ -83,6 +106,8 @@ def is_near_duplicate(
         <= max(0, min(16, int(max_hash_distance)))
         and pixel_rms(previous.rgb_pixels, current.rgb_pixels)
         <= max(0.0, min(32.0, float(max_rms)))
+        and tile_max_rms(previous.rgb_pixels, current.rgb_pixels)
+        <= max(0.0, min(64.0, float(max_tile_rms)))
     )
 
 
@@ -91,6 +116,7 @@ def deduplicate_similar_frames(
     *,
     max_hash_distance: int = 2,
     max_rms: float = 1.25,
+    max_tile_rms: float = 8.0,
 ) -> DedupResult:
     """Remove only near-identical adjacent frames before vision calls.
 
@@ -129,6 +155,7 @@ def deduplicate_similar_frames(
                 current,
                 max_hash_distance=max_hash_distance,
                 max_rms=max_rms,
+                max_tile_rms=max_tile_rms,
             )
         ):
             removed_timestamps.append(round(float(frame["timestamp"]), 3))

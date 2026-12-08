@@ -23,11 +23,12 @@ export function useJobLiveUpdates({
   const [job, setJob] = useState<JobDetail>(initialDetail);
   const [preparing, setPreparing] = useState(false);
   const [signedOut, setSignedOut] = useState(false);
+  const [deleted, setDeleted] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const [liveConnected, setLiveConnected] = useState(false);
   const [now, setNow] = useState<number | null>(() => Date.now());
 
-  const active = isActiveStatus(job.status);
+  const active = isActiveStatus(job.status) && !deleted;
 
   // A fresh elapsed clock while the job is active (render stays pure;
   // Date.now() only runs inside the interval callback).
@@ -52,7 +53,7 @@ export function useJobLiveUpdates({
   // three-second poll remains a transparent fallback for proxies or platforms
   // that terminate long-lived streams.
   useEffect(() => {
-    if (!active || preparing || signedOut || typeof EventSource === "undefined") {
+    if (!active || preparing || signedOut || deleted || typeof EventSource === "undefined") {
       return;
     }
     const epoch = pollEpochRef.current;
@@ -87,18 +88,22 @@ export function useJobLiveUpdates({
       }
     });
     source.addEventListener("job", accept as EventListener);
-    source.addEventListener("deleted", finish);
+    source.addEventListener("deleted", () => {
+      setDeleted(true);
+      setPreparing(false);
+      finish();
+    });
     source.addEventListener("access-revoked", () => {
       setSignedOut(true);
       finish();
     });
     source.addEventListener("error", finish);
     return finish;
-  }, [active, job.id, preparing, router, signedOut]);
+  }, [active, deleted, job.id, preparing, router, signedOut]);
 
   // Poll every 3s while the job is active (jobs.md B3).
   useEffect(() => {
-    if (!active || preparing || signedOut || liveConnected) return;
+    if (!active || preparing || signedOut || deleted || liveConnected) return;
     let stopped = false;
     let inFlight = false;
     const tick = async () => {
@@ -135,7 +140,7 @@ export function useJobLiveUpdates({
       stopped = true;
       window.clearInterval(timer);
     };
-  }, [active, liveConnected, preparing, signedOut, job.id, router]);
+  }, [active, deleted, liveConnected, preparing, signedOut, job.id, router]);
 
   return {
     job,
@@ -144,6 +149,7 @@ export function useJobLiveUpdates({
     preparing,
     setPreparing,
     signedOut,
+    deleted,
     reconnecting,
     now,
     pollEpochRef,

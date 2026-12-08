@@ -12,6 +12,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from oc_worker.mcp_server import _settings_for_analysis, require_remote_permission
+from oc_worker.sandbox import MEDIA_EXTENSIONS, WorkspaceSandbox
 
 
 def _context(path: Path) -> None:
@@ -105,3 +106,19 @@ def test_mcp_offline_settings_disable_demo_vision(monkeypatch) -> None:
 
     assert _settings_for_analysis(True).demo_vision is False
     assert _settings_for_analysis(False).demo_vision is True
+    assert _settings_for_analysis(True).plugins == ""
+    assert _settings_for_analysis(True).load_entrypoint_plugins is False
+
+
+def test_workspace_sandbox_supports_all_audio_formats_and_size_caps(tmp_path: Path) -> None:
+    assert {".mp3", ".m4a", ".wav", ".ogg", ".aac", ".flac"} <= MEDIA_EXTENSIONS
+    assert ".avi" not in MEDIA_EXTENSIONS
+    media = tmp_path / "clip.mp3"
+    media.write_bytes(b"x" * 8)
+    sandbox = WorkspaceSandbox([tmp_path], max_media_bytes=4)
+    try:
+        sandbox.media_file(media)
+    except ValueError as exc:
+        assert "size limit" in str(exc)
+    else:
+        raise AssertionError("oversized MCP media was accepted")

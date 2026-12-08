@@ -13,17 +13,26 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from oc_worker.errors import current_abort
+
 INPUT_FD_PLACEHOLDER = "{opencontext_input_fd}"
 POSIX = os.name == "posix"
+MAX_CAPTURE_BYTES = 2 * 1024 * 1024
 
 
 class SandboxTimeout(TimeoutError):
     """A sandboxed command exceeded its hard wall-clock limit."""
+
+
+class SandboxOutputLimit(SandboxTimeout):
+    """A sandboxed command emitted more output than the worker can retain."""
 
 
 @dataclass(frozen=True)
@@ -173,6 +182,27 @@ def _kill_process_group(process: subprocess.Popen[Any]) -> None:
         return
 
 
+def _capture_bounded(
+    stream: Any,
+    *,
+    limit: int,
+    output: bytearray,
+    overflow: threading.Event,
+) -> None:
+    try:
+        while True:
+            chunk = stream.read(64 * 1024)
+            if not chunk:
+                return
+            remaining = limit - len(output)
+            if remaining > 0:
+                output.extend(chunk[:remaining])
+            if len(chunk) > remaining:
+                overflow.set()
+    finally:
+        stream.close()
+
+
 def run_sandboxed(
     args: Sequence[str],
     *,
@@ -208,7 +238,9 @@ def run_sandboxed(
             raise ValueError("input descriptor placeholder used without input_path")
         expanded = _replace_input_descriptor(args, descriptor or 0)
 
-        with tempfile.TemporaryDirectory(prefix="oc-sandbox-") as temporary:
+        with tempfile.TemporaryDirectory(
+            prefix="oc-sandbox-", ignore_cleanup_errors=True
+        ) as temporary:
             workdir = Path(temporary)
             environment = _scrubbed_environment(workdir)
             if POSIX:
@@ -222,10 +254,17 @@ def run_sandboxed(
                 ]
             else:
                 command = expanded
+            stdin_handle = None
+            if input_data is not None:
+                if len(input_data) > limits.file_size_bytes:
+                    raise ValueError("sandboxed stdin exceeds its configured file limit")
+                stdin_path = workdir / "stdin.bin"
+                stdin_path.write_bytes(input_data)
+                stdin_handle = stdin_path.open("rb")
             kwargs: dict[str, Any] = {
                 "cwd": workdir,
                 "env": environment,
-                "stdin": subprocess.PIPE if input_data is not None else subprocess.DEVNULL,
+                "stdin": stdin_handle or subprocess.DEVNULL,
                 "stdout": subprocess.PIPE,
                 "stderr": subprocess.PIPE,
                 "close_fds": True,
@@ -233,17 +272,71 @@ def run_sandboxed(
             if POSIX:
                 kwargs.update({"pass_fds": pass_fds, "start_new_session": True})
             process = subprocess.Popen(command, **kwargs)
+            overflow = threading.Event()
+            stdout_buffer = bytearray()
+            stderr_buffer = bytearray()
+            readers = [
+                threading.Thread(
+                    target=_capture_bounded,
+                    args=(process.stdout,),
+                    kwargs={
+                        "limit": MAX_CAPTURE_BYTES,
+                        "output": stdout_buffer,
+                        "overflow": overflow,
+                    },
+                    daemon=True,
+                ),
+                threading.Thread(
+                    target=_capture_bounded,
+                    args=(process.stderr,),
+                    kwargs={
+                        "limit": MAX_CAPTURE_BYTES,
+                        "output": stderr_buffer,
+                        "overflow": overflow,
+                    },
+                    daemon=True,
+                ),
+            ]
+            for reader in readers:
+                reader.start()
+            deadline = time.monotonic() + limits.timeout_seconds
             try:
-                stdout, stderr = process.communicate(
-                    input=input_data,
-                    timeout=limits.timeout_seconds,
-                )
-            except subprocess.TimeoutExpired as exc:
+                while process.poll() is None:
+                    abort = current_abort()
+                    if abort is not None:
+                        abort.check()
+                    if overflow.is_set():
+                        _kill_process_group(process)
+                        raise SandboxOutputLimit(
+                            f"sandboxed command exceeded {MAX_CAPTURE_BYTES} bytes of output"
+                        )
+                    if time.monotonic() >= deadline:
+                        _kill_process_group(process)
+                        raise SandboxTimeout(
+                            f"sandboxed command exceeded {limits.timeout_seconds:g}s"
+                        )
+                    time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+            except BaseException:
                 _kill_process_group(process)
-                process.communicate()
-                raise SandboxTimeout(
-                    f"sandboxed command exceeded {limits.timeout_seconds:g}s"
-                ) from exc
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+                raise
+            finally:
+                # Kill descendants even when the leader exited successfully.
+                _kill_process_group(process)
+                for reader in readers:
+                    reader.join(timeout=2)
+                if stdin_handle is not None:
+                    stdin_handle.close()
+
+            stdout = bytes(stdout_buffer)
+            stderr = bytes(stderr_buffer)
+            if overflow.is_set():
+                raise SandboxOutputLimit(
+                    f"sandboxed command exceeded {MAX_CAPTURE_BYTES} bytes of output"
+                )
 
         if text:
             decoded_stdout = stdout.decode("utf-8", errors="replace")

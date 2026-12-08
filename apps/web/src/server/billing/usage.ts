@@ -170,16 +170,6 @@ export async function usageSummaryForUser(
         createdAt: { gte: sinceDate },
       };
 
-  const rows = await prisma.usageRecord.findMany({
-    where,
-    include: {
-      job: { select: { id: true, displayName: true } },
-      workspace: { select: { id: true, name: true } },
-    },
-    orderBy: { createdAt: "desc" },
-    take: 250,
-  });
-
   const byDetailLevel = { LOW: 0, MEDIUM: 0, HIGH: 0 };
   const bySourceKind = {
     video: 0,
@@ -191,16 +181,71 @@ export async function usageSummaryForUser(
   let totalCostMicros = 0;
   let totalMediaSeconds = 0;
   let totalStillJobs = 0;
+  let totalRecords = 0;
+
+  // Scan every matching ledger row in bounded pages. Only the 50-row recent
+  // preview remains capped, so dashboard totals never silently stop at 250.
+  const pageSize = 1_000;
+  let cursorId: string | undefined;
+  while (true) {
+    const page = await prisma.usageRecord.findMany({
+      where,
+      select: {
+        id: true,
+        quantity: true,
+        unit: true,
+        totalCostMicros: true,
+        metadata: true,
+      },
+      orderBy: { id: "asc" },
+      take: pageSize,
+      ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
+    });
+    if (page.length === 0) break;
+    cursorId = page[page.length - 1]?.id;
+    totalRecords += page.length;
+
+    for (const row of page) {
+      totalCostMicros += row.totalCostMicros;
+      if (row.unit === "media-second") {
+        totalMediaSeconds += row.quantity;
+      } else if (row.unit === "job") {
+        totalStillJobs += row.quantity;
+      }
+
+      const meta =
+        row.metadata &&
+        typeof row.metadata === "object" &&
+        !Array.isArray(row.metadata)
+          ? (row.metadata as Record<string, unknown>)
+          : {};
+      const detailLevel =
+        meta.detailLevel === "LOW" ||
+        meta.detailLevel === "MEDIUM" ||
+        meta.detailLevel === "HIGH"
+          ? meta.detailLevel
+          : null;
+      if (detailLevel) byDetailLevel[detailLevel] += 1;
+
+      const rawExt = typeof meta.sourceExt === "string" ? meta.sourceExt : "";
+      const kind = rawExt ? sourceKindForExtension(rawExt) : "unknown";
+      bySourceKind[kind] += 1;
+    }
+    if (!cursorId || page.length < pageSize) break;
+  }
+
+  const rows = await prisma.usageRecord.findMany({
+    where,
+    include: {
+      job: { select: { id: true, displayName: true } },
+      workspace: { select: { id: true, name: true } },
+    },
+    orderBy: { createdAt: "desc" },
+    take: 50,
+  });
 
   const recent: UsageSummaryEntry[] = [];
   for (const row of rows) {
-    totalCostMicros += row.totalCostMicros;
-    if (row.unit === "media-second") {
-      totalMediaSeconds += row.quantity;
-    } else if (row.unit === "job") {
-      totalStillJobs += row.quantity;
-    }
-
     const meta =
       row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
         ? (row.metadata as Record<string, unknown>)
@@ -211,35 +256,29 @@ export async function usageSummaryForUser(
       meta.detailLevel === "HIGH"
         ? meta.detailLevel
         : null;
-    if (detailLevel) byDetailLevel[detailLevel] += 1;
-
     const rawExt = typeof meta.sourceExt === "string" ? meta.sourceExt : "";
     const kind = rawExt ? sourceKindForExtension(rawExt) : "unknown";
-    bySourceKind[kind] += 1;
-
-    if (recent.length < 50) {
-      recent.push({
-        id: row.id,
-        jobId: row.jobId,
-        jobDisplayName: row.job?.displayName ?? null,
-        workspaceId: row.workspaceId,
-        workspaceName: row.workspace?.name ?? null,
-        kind: row.kind,
-        quantity: row.quantity,
-        unit: row.unit,
-        totalCostMicros: row.totalCostMicros,
-        detailLevel,
-        sourceKind: kind,
-        createdAt: row.createdAt.toISOString(),
-      });
-    }
+    recent.push({
+      id: row.id,
+      jobId: row.jobId,
+      jobDisplayName: row.job?.displayName ?? null,
+      workspaceId: row.workspaceId,
+      workspaceName: row.workspace?.name ?? null,
+      kind: row.kind,
+      quantity: row.quantity,
+      unit: row.unit,
+      totalCostMicros: row.totalCostMicros,
+      detailLevel,
+      sourceKind: kind,
+      createdAt: row.createdAt.toISOString(),
+    });
   }
 
   return {
     days,
     since: sinceDate.toISOString(),
     workspaceId: workspaceId ?? null,
-    totalRecords: rows.length,
+    totalRecords,
     totalCostMicros,
     totalMediaSeconds: Math.round(totalMediaSeconds * 100) / 100,
     totalStillJobs,

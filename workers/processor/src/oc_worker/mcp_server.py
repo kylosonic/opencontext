@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
+import os
+import threading
 from dataclasses import replace
 from pathlib import Path
 
@@ -31,6 +34,8 @@ def _settings_for_analysis(offline: bool) -> Settings:
     return replace(
         settings,
         demo_vision=False,
+        plugins="",
+        load_entrypoint_plugins=False,
         transcription_provider="fixture",
         vision_provider="fixture",
         ocr_provider="fixture",
@@ -51,6 +56,29 @@ def build_server(
     *,
     allow_remote: bool = False,
 ) -> MCPServer:
+    max_concurrency = max(1, min(8, int(os.getenv("OPENCONTEXT_MCP_MAX_CONCURRENCY", "2"))))
+    analysis_timeout = max(
+        1.0,
+        min(3600.0, float(os.getenv("OPENCONTEXT_MCP_ANALYSIS_TIMEOUT_SECONDS", "900"))),
+    )
+    analysis_slots = threading.BoundedSemaphore(max_concurrency)
+    executor = concurrent.futures.ThreadPoolExecutor(
+        max_workers=max_concurrency,
+        thread_name_prefix="opencontext-mcp",
+    )
+
+    def run_bounded_analysis(function):
+        if not analysis_slots.acquire(timeout=1.0):
+            raise ValueError("OpenContext MCP analysis capacity is busy; retry shortly")
+        future = executor.submit(function)
+        future.add_done_callback(lambda _future: analysis_slots.release())
+        try:
+            return future.result(timeout=analysis_timeout)
+        except concurrent.futures.TimeoutError as exc:
+            raise ValueError(
+                f"OpenContext MCP analysis exceeded {analysis_timeout:g} seconds"
+            ) from exc
+
     server = MCPServer(
         "opencontext",
         title="OpenContext",
@@ -86,10 +114,12 @@ def build_server(
         media = sandbox.media_file(media_path)
         repository = sandbox.repository(repository_path) if repository_path else None
         settings = _settings_for_analysis(offline)
-        _markdown, payload = analyze_file(
-            media,
-            settings,
-            detail_level=DetailLevel(detail_level.upper()),
+        _markdown, payload = run_bounded_analysis(
+            lambda: analyze_file(
+                media,
+                settings,
+                detail_level=DetailLevel(detail_level.upper()),
+            )
         )
         return build_implementation_brief(
             payload,

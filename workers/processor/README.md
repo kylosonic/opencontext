@@ -157,12 +157,15 @@ the worker. Provider settings are read from the worker process environment.
   already limited to 10 source images.
 - `FRAME_SAMPLING_MODE=hybrid` combines scene cuts with interval sampling. For
   videos in that mode, a conservative Python pass removes only adjacent frames
-  whose 64-bit difference hash and normalized pixel RMS both match the prior
-  retained frame. The first and final frames always survive, fingerprint
+  whose 64-bit difference hash, normalized pixel RMS, and per-8x8-tile maximum
+  RMS all match the prior retained frame. Tile RMS keeps small UI toasts and
+  error banners from disappearing as duplicate frames. The first and final
+  frames always survive, fingerprint
   failures fail open, and image sets are never merged. Tune
-  `FRAME_DEDUP_HASH_DISTANCE` and `FRAME_DEDUP_PIXEL_RMS` only from measured
+  `FRAME_DEDUP_HASH_DISTANCE`, `FRAME_DEDUP_PIXEL_RMS`, and
+  `FRAME_DEDUP_TILE_RMS` only from measured
   evidence-loss results; see
-  [the benchmark](../../docs/performance/frame-dedup-2026-11-26.md).
+  [the benchmark](https://github.com/kylosonic/opencontext/blob/main/docs/performance/frame-dedup-2026-11-26.md).
 - `OCR_PROVIDER=tesseract` extracts text independently with the local
   Tesseract binary. `OCR_PROVIDER=vision` keeps the compatibility behavior of
   deriving OCR rows from the vision provider's `visibleText`.
@@ -220,6 +223,11 @@ The stdio MCP server exposes:
 - `analyze_video` and `analyze_image` — explicit compatibility entry points.
 - `implementation_brief` — convert an existing context JSON result into a brief.
 - `context_evidence` — return the bounded evidence ledger.
+
+MCP analysis runs with bounded concurrency and wall-clock waits
+(`OPENCONTEXT_MCP_MAX_CONCURRENCY`, `OPENCONTEXT_MCP_ANALYSIS_TIMEOUT_SECONDS`),
+rejects media/context files above the sandbox size caps, and disables all
+plugins for `offline=true` runs.
 
 Example client configuration:
 

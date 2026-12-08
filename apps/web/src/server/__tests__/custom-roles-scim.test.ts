@@ -265,6 +265,34 @@ describe("workspace SCIM 2.0 provisioning", () => {
     );
     expect(((await filtered.json()) as { totalResults: number }).totalResults).toBe(1);
 
+    const emailFiltered = await scimUsersGet(
+      new Request(
+        `http://localhost/api/scim/v2/Users?filter=${encodeURIComponent(
+          'emails[type eq "work"].value eq "provisioned@acme.example"',
+        )}`,
+        { headers: { Authorization: `Bearer ${token}` } },
+      ),
+    );
+    expect(((await emailFiltered.json()) as { totalResults: number }).totalResults).toBe(1);
+
+    const page = await scimUsersGet(
+      new Request("http://localhost/api/scim/v2/Users?startIndex=2&count=1", {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+    const pageBody = (await page.json()) as {
+      totalResults: number;
+      startIndex: number;
+      itemsPerPage: number;
+      Resources: unknown[];
+    };
+    expect(pageBody).toMatchObject({
+      totalResults: 3,
+      startIndex: 2,
+      itemsPerPage: 1,
+    });
+    expect(pageBody.Resources).toHaveLength(1);
+
     const groups = await scimGroupsGet(
       new Request("http://localhost/api/scim/v2/Groups", {
         headers: { Authorization: `Bearer ${token}` },
@@ -275,6 +303,32 @@ describe("workspace SCIM 2.0 provisioning", () => {
     };
     expect(groupsBody.Resources[0].displayName).toBe("Acme Security");
     expect(groupsBody.Resources[0].members).toHaveLength(3);
+
+    const existing = await createUser();
+    await prisma.user.update({
+      where: { id: existing.id },
+      data: { name: "Existing Global Name", email: "existing@other.example" },
+    });
+    const provisionExisting = await scimUsersPost(
+      new Request("http://localhost/api/scim/v2/Users", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/scim+json",
+        },
+        body: JSON.stringify({
+          userName: "existing@other.example",
+          displayName: "Workspace Alias",
+        }),
+      }),
+    );
+    expect(provisionExisting.status).toBe(201);
+    expect(
+      ((await provisionExisting.json()) as { displayName: string }).displayName,
+    ).toBe("Workspace Alias");
+    expect(
+      (await prisma.user.findUniqueOrThrow({ where: { id: existing.id } })).name,
+    ).toBe("Existing Global Name");
 
     // Cross-tenant isolation: token cannot access ws2 owner
     const crossTenant = await scimUserGet(
@@ -321,7 +375,7 @@ describe("workspace SCIM 2.0 provisioning", () => {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/scim+json",
         },
-        body: JSON.stringify({ active: false }),
+        body: JSON.stringify({ active: "false" }),
       }),
       { params: Promise.resolve({ id: provisioned.id }) },
     );

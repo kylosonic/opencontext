@@ -16,6 +16,7 @@ export const WORKSPACE_PERMISSIONS = [
   "apikeys:manage",
   "webhooks:manage",
   "connectors:manage",
+  "connectors:export",
 ] as const;
 
 export type WorkspacePermission = (typeof WORKSPACE_PERMISSIONS)[number];
@@ -31,7 +32,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<
 > = {
   OWNER: [...WORKSPACE_PERMISSIONS],
   ADMIN: [...WORKSPACE_PERMISSIONS],
-  MEMBER: ["jobs:create", "jobs:rerun", "usage:view"],
+  MEMBER: ["jobs:create", "jobs:rerun", "usage:view", "connectors:export"],
   VIEWER: ["usage:view"],
 };
 
@@ -104,7 +105,13 @@ export async function workspacePermissions(
       customRole: { select: { permissions: true } },
     },
   });
-  if (!membership) return new Set();
+  return membership ? permissionsForMembership(membership) : new Set();
+}
+
+export function permissionsForMembership(membership: {
+  role: WorkspaceRole;
+  customRole?: { permissions: unknown } | null;
+}): Set<WorkspacePermission> {
   if (membership.role === "OWNER") {
     return new Set(WORKSPACE_PERMISSIONS);
   }
@@ -112,6 +119,33 @@ export async function workspacePermissions(
     return new Set(coerceStoredPermissions(membership.customRole.permissions));
   }
   return new Set(DEFAULT_ROLE_PERMISSIONS[membership.role] ?? []);
+}
+
+function permissionsForRole(role: WorkspaceRole): Set<WorkspacePermission> {
+  return new Set(DEFAULT_ROLE_PERMISSIONS[role] ?? []);
+}
+
+function isPermissionSubset(
+  granted: Iterable<WorkspacePermission>,
+  actor: Set<WorkspacePermission>,
+): boolean {
+  for (const permission of granted) {
+    if (!actor.has(permission)) return false;
+  }
+  return true;
+}
+
+export async function grantedPermissionsForAssignment(
+  workspaceId: string,
+  role: WorkspaceRole,
+  customRoleId?: string | null,
+): Promise<Set<WorkspacePermission> | null> {
+  if (!customRoleId) return permissionsForRole(role);
+  const customRole = await prisma.workspaceCustomRole.findFirst({
+    where: { id: customRoleId, workspaceId },
+    select: { permissions: true },
+  });
+  return customRole ? new Set(coerceStoredPermissions(customRole.permissions)) : null;
 }
 
 export async function hasWorkspacePermission(
@@ -195,6 +229,12 @@ export async function createWorkspaceCustomRole(
   const name = normalizeRoleName(input.name);
   const permissions = normalizeCustomPermissions(input.permissions);
   if (!name || !permissions) return { kind: "INVALID" };
+  if (actorRole !== "OWNER") {
+    const actorPermissions = await workspacePermissions(workspaceId, actorId);
+    if (!isPermissionSubset(permissions, actorPermissions)) {
+      return { kind: "FORBIDDEN" };
+    }
+  }
 
   const count = await prisma.workspaceCustomRole.count({ where: { workspaceId } });
   if (count >= MAX_CUSTOM_ROLES_PER_WORKSPACE) {
@@ -250,6 +290,25 @@ export async function updateWorkspaceCustomRole(
       : coerceStoredPermissions(existing.permissions);
   if (!nextName || !nextPermissions || nextPermissions.length === 0) {
     return { kind: "INVALID" };
+  }
+  if (actorRole !== "OWNER") {
+    const [actorPermissions, assignedToActor] = await Promise.all([
+      workspacePermissions(workspaceId, actorId),
+      prisma.workspaceMember.findFirst({
+        where: { workspaceId, userId: actorId, customRoleId: roleId },
+        select: { userId: true },
+      }),
+    ]);
+    if (!isPermissionSubset(nextPermissions, actorPermissions)) {
+      return { kind: "FORBIDDEN" };
+    }
+    const existingPermissions = new Set(coerceStoredPermissions(existing.permissions));
+    if (
+      assignedToActor &&
+      nextPermissions.some((permission) => !existingPermissions.has(permission))
+    ) {
+      return { kind: "FORBIDDEN" };
+    }
   }
   if (nextName !== existing.name) {
     const duplicate = await prisma.workspaceCustomRole.findUnique({

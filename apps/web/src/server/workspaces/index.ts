@@ -1,8 +1,12 @@
 import type { WorkspaceRole } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
+import { storage } from "@/server/storage";
 import {
+  grantedPermissionsForAssignment,
   hasWorkspacePermission,
   validateWorkspaceCustomRoleId,
+  workspacePermissions,
+  WORKSPACE_PERMISSIONS,
   type WorkspacePermission,
 } from "./roles";
 
@@ -31,9 +35,23 @@ function normalizeWorkspaceName(name: string): string | null {
   return normalized;
 }
 
+function hasFullAdminPermissions(permissions: Set<WorkspacePermission>): boolean {
+  return WORKSPACE_PERMISSIONS.every((permission) => permissions.has(permission));
+}
+
+function isPermissionSubset(
+  granted: Set<WorkspacePermission>,
+  actor: Set<WorkspacePermission>,
+): boolean {
+  for (const permission of granted) {
+    if (!actor.has(permission)) return false;
+  }
+  return true;
+}
+
 export async function listWorkspaces(userId: string): Promise<WorkspaceSummary[]> {
   const memberships = await prisma.workspaceMember.findMany({
-    where: { userId },
+    where: { userId, workspace: { deletedAt: null } },
     include: {
       workspace: {
         include: {
@@ -133,6 +151,8 @@ export async function renameWorkspace(
 export type DeleteWorkspaceResult =
   | { kind: "NOT_FOUND" }
   | { kind: "FORBIDDEN" }
+  | { kind: "ACTIVE_SUBSCRIPTION" }
+  | { kind: "STORAGE_ERROR" }
   | { kind: "OK" };
 
 export async function deleteWorkspace(
@@ -142,7 +162,71 @@ export async function deleteWorkspace(
   const actorRole = await workspaceRole(workspaceId, actorId);
   if (!actorRole) return { kind: "NOT_FOUND" };
   if (actorRole !== "OWNER") return { kind: "FORBIDDEN" };
-  await prisma.workspace.delete({ where: { id: workspaceId } });
+  const workspace = await prisma.workspace.findFirst({
+    where: { id: workspaceId, deletedAt: null },
+    select: {
+      id: true,
+      billingAccount: {
+        select: { stripeSubscriptionId: true, subscriptionStatus: true },
+      },
+      jobs: {
+        select: { sourceKey: true, media: { select: { key: true } } },
+      },
+      uploads: {
+        select: { tempKey: true, multipartUploadId: true },
+      },
+    },
+  });
+  if (!workspace) return { kind: "NOT_FOUND" };
+
+  const activeSubscription =
+    Boolean(workspace.billingAccount?.stripeSubscriptionId) &&
+    !["canceled", "incomplete_expired"].includes(
+      workspace.billingAccount?.subscriptionStatus ?? "",
+    );
+  if (activeSubscription) return { kind: "ACTIVE_SUBSCRIPTION" };
+
+  const keys = new Set<string>();
+  for (const job of workspace.jobs) {
+    if (job.sourceKey) keys.add(job.sourceKey);
+    for (const media of job.media) keys.add(media.key);
+  }
+  for (const upload of workspace.uploads) {
+    keys.add(upload.tempKey);
+    if (upload.multipartUploadId) {
+      try {
+        await storage.abortMultipartUpload(upload.tempKey, upload.multipartUploadId);
+      } catch (error) {
+        console.error("Workspace deletion multipart abort failed:", error);
+        return { kind: "STORAGE_ERROR" };
+      }
+    }
+  }
+  try {
+    await storage.deleteMany([...keys]);
+  } catch (error) {
+    console.error("Workspace deletion object cleanup failed:", error);
+    return { kind: "STORAGE_ERROR" };
+  }
+
+  const deletedAt = new Date();
+  await prisma.$transaction(async (tx) => {
+    // Preserve UsageRecord and BillingAccount rows, and keep the Workspace row
+    // as a deleted history anchor. Remove everything that grants live access.
+    await tx.job.deleteMany({ where: { workspaceId } });
+    await tx.uploadIntent.deleteMany({ where: { workspaceId } });
+    await tx.webhookEndpoint.deleteMany({ where: { workspaceId } });
+    await tx.workspaceConnector.deleteMany({ where: { workspaceId } });
+    await tx.workspaceScimToken.deleteMany({ where: { workspaceId } });
+    await tx.workspaceInvite.deleteMany({ where: { workspaceId } });
+    await tx.apiKey.deleteMany({ where: { workspaceId } });
+    await tx.workspaceMember.deleteMany({ where: { workspaceId } });
+    await tx.workspaceCustomRole.deleteMany({ where: { workspaceId } });
+    await tx.workspace.update({
+      where: { id: workspaceId },
+      data: { deletedAt },
+    });
+  });
   return { kind: "OK" };
 }
 
@@ -186,6 +270,21 @@ export async function addWorkspaceMember(
   if (!user) return { kind: "USER_NOT_FOUND" as const };
   if (await workspaceRole(workspaceId, user.id))
     return { kind: "ALREADY_MEMBER" as const };
+  if (actorRole !== "OWNER") {
+    if (actorId === user.id) return { kind: "FORBIDDEN" as const };
+    const actorPermissions = await workspacePermissions(workspaceId, actorId);
+    if (role === "ADMIN" && !hasFullAdminPermissions(actorPermissions)) {
+      return { kind: "FORBIDDEN" as const };
+    }
+    const granted = await grantedPermissionsForAssignment(
+      workspaceId,
+      role,
+      customRoleId,
+    );
+    if (!granted || !isPermissionSubset(granted, actorPermissions)) {
+      return { kind: "FORBIDDEN" as const };
+    }
+  }
   await prisma.workspaceMember.create({
     data: {
       workspaceId,
@@ -220,7 +319,9 @@ export async function updateWorkspaceMemberRole(
   if (!targetRole) return { kind: "NOT_FOUND" };
   if (
     actorRole !== "OWNER" &&
-    (targetRole === "OWNER" || targetRole === "ADMIN" || nextRole === "OWNER")
+    (nextRole === "OWNER" ||
+      targetRole === "OWNER" ||
+      (targetRole === "ADMIN" && actorId !== targetUserId))
   ) {
     return { kind: "FORBIDDEN" };
   }
@@ -229,6 +330,25 @@ export async function updateWorkspaceMemberRole(
     (await validateWorkspaceCustomRoleId(workspaceId, customRoleId)) === "INVALID"
   ) {
     return { kind: "INVALID_CUSTOM_ROLE" };
+  }
+  if (actorRole !== "OWNER") {
+    const actorPermissions = await workspacePermissions(workspaceId, actorId);
+    if (
+      nextRole === "OWNER" ||
+      (nextRole === "ADMIN" && actorId !== targetUserId)
+    ) {
+      if (!hasFullAdminPermissions(actorPermissions)) {
+        return { kind: "FORBIDDEN" };
+      }
+    }
+    const granted = await grantedPermissionsForAssignment(
+      workspaceId,
+      nextRole,
+      customRoleId,
+    );
+    if (!granted || !isPermissionSubset(granted, actorPermissions)) {
+      return { kind: "FORBIDDEN" };
+    }
   }
 
   return prisma.$transaction(async (tx) => {
@@ -320,9 +440,18 @@ export async function canManageJob(
   userId: string,
   permission: WorkspacePermission = "jobs:edit",
 ): Promise<boolean> {
-  if (job.userId === userId) return true;
-  if (!job.workspaceId) return false;
-  return hasWorkspacePermission(job.workspaceId, userId, permission);
+  if (!job.workspaceId) return job.userId === userId;
+  const permissions = await workspacePermissions(job.workspaceId, userId);
+  if (permissions.size === 0) return false;
+  if (permissions.has(permission)) return true;
+  // A team creator who remains an active contributor can continue editing
+  // their own job after losing an explicit edit grant, but never after being
+  // removed, downgraded to VIEWER, or deprovisioned by SCIM.
+  return (
+    job.userId === userId &&
+    permission === "jobs:edit" &&
+    permissions.has("jobs:create")
+  );
 }
 
 export * from "./invites";

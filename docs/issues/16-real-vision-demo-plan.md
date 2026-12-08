@@ -1,6 +1,6 @@
 # Real vision demo: implementation plan
 
-Status: IMPLEMENTED — fixture CI passed; live provider blocked by 429
+Status: COMPLETE — live provider and Compose paths verified
 
 ## Implementation status
 
@@ -12,11 +12,15 @@ passed all six jobs on Python 3.13. The worker suite had 272 passed and 2
 skipped; the Compose stack completed both its fixture video and synthetic image
 jobs with evidence-linked Markdown and JSON exports.
 
-The existing OpenCode Go smoke reached the provider on 2026-11-19 using
-`glm-5.3-flash`, but the first synthetic-image request returned HTTP 429 (rate
-limited). No live real-model observation or live Compose upload has been
-recorded. This failure is not model evidence and does not trigger fixture
-fallback.
+The first OpenCode Go attempt on 2026-11-19 returned HTTP 429 while using
+`glm-5.3-flash`. That failure led to a production fix rather than a fallback
+claim: per-worker request pacing, bounded model fallback, a durable provider
+quota budget, `Retry-After` propagation, and queue-level cooldown were added.
+The later hosted run using the free image-capable `hy4-flash-free` model
+produced real visual observations and completed the public photo/video
+acceptance set. The committed measurement and limitations remain in
+`docs/status.md` and `docs/evaluation/`; this is a smoke/acceptance result, not
+a broad model-quality claim.
 
 ## Objective
 

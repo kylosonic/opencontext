@@ -63,6 +63,7 @@ async function addEvidence(jobId: string, query: string): Promise<void> {
       sceneTitle: `${query} confirmation screen`,
       visualDescription: `A dialog confirms the ${query}`,
       visibleText: [`${query} complete`, "Close"],
+      visibleTextSearch: `${query} complete\nClose`,
       uiElements: [],
       interactions: [],
       designObservations: {},
@@ -119,6 +120,7 @@ describe("evidence search", () => {
         sceneTitle: "Settings",
         visualDescription: "A modal is visible",
         visibleText: ["Revoke production API key"],
+        visibleTextSearch: "Revoke production API key",
         uiElements: [],
         interactions: [],
         designObservations: {},
@@ -141,6 +143,32 @@ describe("evidence search", () => {
         }),
       ],
     });
+  });
+
+  it("does not match JSON punctuation as visible evidence", async () => {
+    const user = await createUser();
+    const job = await makeJob(user.id, "JSON noise");
+    await prisma.visualObservation.create({
+      data: {
+        jobId: job.id,
+        timestampSec: 1,
+        sceneTitle: "Plain scene",
+        visualDescription: "Plain description",
+        visibleText: ["Plain text"],
+        visibleTextSearch: "Plain text",
+        uiElements: [],
+        interactions: [],
+        designObservations: {},
+        importantChanges: [],
+      },
+    });
+    expect(
+      await searchEvidence(user.id, {
+        q: '["',
+        source: "visual",
+        limit: 20,
+      }),
+    ).toEqual({ kind: "OK", hits: [], nextCursor: null });
   });
 
   it("strictly isolates personal and workspace tenants and hides revoked access", async () => {
@@ -242,15 +270,16 @@ describe("evidence search", () => {
       limit: 2,
       cursor: first.nextCursor!,
     });
+    expect(second.kind).toBe("OK");
+    if (second.kind !== "OK") return;
     const third = await searchEvidence(user.id, {
       q: "page result",
       source: "transcript",
       limit: 2,
-      cursor: encodeEvidenceSearchCursor(4),
+      cursor: second.nextCursor!,
     });
-    expect(second.kind).toBe("OK");
     expect(third.kind).toBe("OK");
-    if (second.kind !== "OK" || third.kind !== "OK") return;
+    if (third.kind !== "OK") return;
     const ids = [...first.hits, ...second.hits, ...third.hits].map(
       (hit) => hit.evidenceId,
     );
@@ -262,7 +291,14 @@ describe("evidence search", () => {
 
   it("validates cursors and returns bounded snippets", async () => {
     expect(decodeEvidenceSearchCursor("not-a-cursor")).toBeNull();
-    expect(decodeEvidenceSearchCursor(encodeEvidenceSearchCursor(40))).toBe(40);
+    const validCursor = {
+      createdAt: new Date(0).toISOString(),
+      sourceType: "ocr" as const,
+      evidenceId: "evidence-40",
+    };
+    expect(
+      decodeEvidenceSearchCursor(encodeEvidenceSearchCursor(validCursor)),
+    ).toEqual(validCursor);
     const user = await createUser();
     expect(
       await searchEvidence(user.id, {

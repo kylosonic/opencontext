@@ -10,9 +10,10 @@ import httpx
 from oc_worker.errors import TransientFailure
 from oc_worker.providers.http_status import (
     openai_compatible_headers,
+  provider_request_timeout,
     raise_for_provider_status,
 )
-from oc_worker.providers.text.base import anchored_lines
+from oc_worker.providers.text.base import anchored_lines, bounded_refinement_input
 
 _SYSTEM_PROMPT = (
     "You turn a structured analysis of a recorded software session into a "
@@ -53,14 +54,17 @@ class OpenAICompatibleTextProvider:
         self.api_key = api_key
         self.model = model
         self.session_id = session_id
+        self.timeout = timeout
         self._client = client or httpx.Client(timeout=timeout)
 
     def refine(self, payload: dict[str, Any], baseline_markdown: str) -> str:
         payload_json = json.dumps(payload, ensure_ascii=False)
         protected_lines = "\n".join(anchored_lines(baseline_markdown))
+        bounded_refinement_input(payload_json, protected_lines)
         body = {
             "model": self.model,
             "temperature": 0,
+            "max_tokens": 4_000,
             "messages": [
                 {"role": "system", "content": _SYSTEM_PROMPT},
                 {
@@ -81,7 +85,10 @@ class OpenAICompatibleTextProvider:
         )
         try:
             response = self._client.post(
-                f"{self.base_url}/chat/completions", headers=headers, json=body
+                f"{self.base_url}/chat/completions",
+                headers=headers,
+                json=body,
+                timeout=provider_request_timeout(self.timeout),
             )
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             raise TransientFailure(f"text refinement request failed: {exc}") from exc

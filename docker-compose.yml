@@ -130,7 +130,6 @@ services:
       HOME: /tmp
       TMPDIR: /tmp
       XDG_CACHE_HOME: /tmp/.cache
-      USE_FASTER_WHISPER: ${USE_FASTER_WHISPER:-1}
     volumes:
       - whisper-models:/models
     restart: unless-stopped

@@ -62,11 +62,20 @@ export function EvidenceSearch({ workspaces }: { workspaces: WorkspaceChoice[] }
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestEpochRef = useRef(0);
+  const loadMoreControllerRef = useRef<AbortController | null>(null);
   const trimmedQuery = query.trim();
+
+  function resetPagination(): void {
+    loadMoreControllerRef.current?.abort();
+    loadMoreControllerRef.current = null;
+    setLoadingMore(false);
+  }
 
   useEffect(() => {
     if (trimmedQuery.length < 2) return;
     const epoch = ++requestEpochRef.current;
+    loadMoreControllerRef.current?.abort();
+    loadMoreControllerRef.current = null;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       setLoading(true);
@@ -101,13 +110,17 @@ export function EvidenceSearch({ workspaces }: { workspaces: WorkspaceChoice[] }
     return () => {
       window.clearTimeout(timer);
       controller.abort();
+      loadMoreControllerRef.current?.abort();
     };
   }, [trimmedQuery, workspaceId, source]);
 
   function updateQuery(value: string): void {
+    resetPagination();
     setQuery(value);
     if (value.trim().length < 2) {
       requestEpochRef.current += 1;
+      loadMoreControllerRef.current?.abort();
+      loadMoreControllerRef.current = null;
       setHits([]);
       setNextCursor(null);
       setLoading(false);
@@ -117,6 +130,10 @@ export function EvidenceSearch({ workspaces }: { workspaces: WorkspaceChoice[] }
 
   async function loadMore(): Promise<void> {
     if (!nextCursor || loadingMore) return;
+    const epoch = requestEpochRef.current;
+    const controller = new AbortController();
+    loadMoreControllerRef.current?.abort();
+    loadMoreControllerRef.current = controller;
     setLoadingMore(true);
     setError(null);
     try {
@@ -129,6 +146,7 @@ export function EvidenceSearch({ workspaces }: { workspaces: WorkspaceChoice[] }
       if (workspaceId) params.set("workspaceId", workspaceId);
       const response = await fetch(`/api/search?${params.toString()}`, {
         headers: { Accept: "application/json" },
+        signal: controller.signal,
       });
       const payload = (await response.json().catch(() => null)) as
         | (EvidenceSearchResponse & { error?: { message?: string } })
@@ -136,15 +154,22 @@ export function EvidenceSearch({ workspaces }: { workspaces: WorkspaceChoice[] }
       if (!response.ok || !payload?.hits) {
         throw new Error(payload?.error?.message ?? "Could not load more results.");
       }
+      if (controller.signal.aborted || epoch !== requestEpochRef.current) return;
       setHits((current) => {
         const seen = new Set(current.map(fingerprint));
         return [...current, ...payload.hits.filter((hit) => !seen.has(fingerprint(hit)))];
       });
       setNextCursor(payload.nextCursor);
     } catch (caught) {
+      if (controller.signal.aborted || epoch !== requestEpochRef.current) return;
       setError(caught instanceof Error ? caught.message : "Could not load more results.");
     } finally {
-      setLoadingMore(false);
+      if (epoch === requestEpochRef.current) {
+        if (loadMoreControllerRef.current === controller) {
+          loadMoreControllerRef.current = null;
+        }
+        setLoadingMore(false);
+      }
     }
   }
 
@@ -171,7 +196,10 @@ export function EvidenceSearch({ workspaces }: { workspaces: WorkspaceChoice[] }
               <span className="label-mono mb-1.5 block">Scope</span>
               <select
                 value={workspaceId}
-                onChange={(event) => setWorkspaceId(event.target.value)}
+                onChange={(event) => {
+                  resetPagination();
+                  setWorkspaceId(event.target.value);
+                }}
                 aria-label="Search scope"
                 className="rounded-md border border-line bg-panel px-3 py-2 text-sm text-ink"
               >
@@ -191,7 +219,10 @@ export function EvidenceSearch({ workspaces }: { workspaces: WorkspaceChoice[] }
                   key={item}
                   type="button"
                   aria-pressed={source === item}
-                  onClick={() => setSource(item)}
+                  onClick={() => {
+                    resetPagination();
+                    setSource(item);
+                  }}
                   className={cx(
                     "rounded-full border px-3 py-1.5 text-xs font-medium transition-colors",
                     source === item

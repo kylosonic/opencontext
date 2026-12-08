@@ -27,17 +27,64 @@ function scopeKeyFor(
     : `user:${usage.userId}`;
 }
 
-function amountCentsFor(totalCostMicros: number): number {
-  if (totalCostMicros <= 0) return 0;
-  // Usage is stored in micro-USD; Stripe invoice items use integer cents.
-  // Round up so a positive amount is never silently billed as zero.
-  return Math.ceil(totalCostMicros / 10_000);
-}
-
 function safeStripeError(error: unknown): string {
   return error instanceof Stripe.errors.StripeError
     ? error.type
     : "provider_error";
+}
+
+/**
+ * Allocate the exact cumulative cent boundary to this usage row. A remainder
+ * below one cent is carried into the next row instead of rounding every job
+ * up independently (which can dramatically overcharge small usage events).
+ */
+async function allocateUsageCents(
+  usageRecordId: string,
+  billingAccountId: string,
+  totalCostMicros: number,
+) {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const [item, account] = await Promise.all([
+      prisma.stripeUsageItem.findUniqueOrThrow({ where: { usageRecordId } }),
+      prisma.billingAccount.findUniqueOrThrow({ where: { id: billingAccountId } }),
+    ]);
+    if (item.allocatedAt) return item;
+
+    const nextMicros =
+      account.usageBilledMicros + BigInt(Math.max(0, totalCostMicros));
+    const nextCents = nextMicros / BigInt(10_000);
+    const increment = nextCents - account.usageBilledCents;
+    if (increment < BigInt(0) || increment > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new Error("Stripe usage allocation exceeded the safe integer range");
+    }
+
+    const allocated = await prisma.$transaction(async (tx) => {
+      const accountUpdate = await tx.billingAccount.updateMany({
+        where: {
+          id: account.id,
+          usageBilledMicros: account.usageBilledMicros,
+          usageBilledCents: account.usageBilledCents,
+        },
+        data: {
+          usageBilledMicros: nextMicros,
+          usageBilledCents: nextCents,
+        },
+      });
+      if (accountUpdate.count === 0) return null;
+      return tx.stripeUsageItem.update({
+        where: { id: item.id },
+        data: {
+          billingAccountId,
+          amountCents: Number(increment),
+          status: "PENDING",
+          allocatedAt: new Date(),
+          lastError: null,
+        },
+      });
+    });
+    if (allocated) return allocated;
+  }
+  throw new Error("Stripe usage allocation changed repeatedly; reconciliation will retry");
 }
 
 async function getOrCreateUsageItem(usageRecordId: string) {
@@ -76,13 +123,17 @@ export async function syncUsageRecordToStripe(
     where: { id: usageRecordId },
   });
   if (!usage) return "SKIPPED_ZERO";
-  const amountCents = amountCentsFor(usage.totalCostMicros);
   const existing = await getOrCreateUsageItem(usage.id);
   if (existing.status === "SYNCED") return "ALREADY_SYNCED";
-  if (amountCents === 0) {
+  if (usage.totalCostMicros <= 0) {
     await prisma.stripeUsageItem.update({
       where: { id: existing.id },
-      data: { status: "SKIPPED_ZERO", amountCents: 0, lastError: null },
+      data: {
+        amountCents: 0,
+        status: "SKIPPED_ZERO",
+        allocatedAt: existing.allocatedAt ?? new Date(),
+        lastError: null,
+      },
     });
     return "SKIPPED_ZERO";
   }
@@ -99,7 +150,7 @@ export async function syncUsageRecordToStripe(
     await prisma.stripeUsageItem.update({
       where: { id: existing.id },
       data: {
-        amountCents,
+        amountCents: 0,
         status: "PENDING",
         lastError: "No billable subscription for this scope",
       },
@@ -107,11 +158,24 @@ export async function syncUsageRecordToStripe(
     return "PENDING";
   }
 
+  const allocated = await allocateUsageCents(
+    usage.id,
+    account.id,
+    usage.totalCostMicros,
+  );
+  if (allocated.amountCents === 0) {
+    await prisma.stripeUsageItem.update({
+      where: { id: existing.id },
+      data: { status: "SKIPPED_ZERO", lastError: null },
+    });
+    return "SKIPPED_ZERO";
+  }
+
   await prisma.stripeUsageItem.update({
     where: { id: existing.id },
     data: {
       billingAccountId: account.id,
-      amountCents,
+      amountCents: allocated.amountCents,
       status: "PENDING",
       attempts: { increment: 1 },
       lastError: null,
@@ -124,7 +188,7 @@ export async function syncUsageRecordToStripe(
       {
         customer: account.stripeCustomerId,
         subscription: account.stripeSubscriptionId,
-        amount: amountCents,
+        amount: allocated.amountCents,
         currency: "usd",
         description: "OpenContext analysis usage",
         metadata: {

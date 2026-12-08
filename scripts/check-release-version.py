@@ -70,6 +70,30 @@ def main(argv: list[str] | None = None) -> int:
         "sdk": root / "packages" / "sdk" / "package.json",
     }
     npm_versions = {name: _json_version(path) for name, path in npm_paths.items()}
+    schemas_package = json.loads(npm_paths["schemas"].read_text(encoding="utf-8"))
+    sdk_package = json.loads(npm_paths["sdk"].read_text(encoding="utf-8"))
+    expected_package_names = {
+        "schemas": "@kylosonic/opencontext-schemas",
+        "sdk": "@kylosonic/opencontext-sdk",
+    }
+    for name, expected_name in expected_package_names.items():
+        package = schemas_package if name == "schemas" else sdk_package
+        if package.get("name") != expected_name:
+            print(
+                f"Expected npm package {expected_name!r}, got {package.get('name')!r}",
+                file=sys.stderr,
+            )
+            return 1
+    schema_dependency = sdk_package.get("dependencies", {}).get(
+        "@kylosonic/opencontext-schemas"
+    )
+    if schema_dependency != expected:
+        print(
+            "SDK schema dependency mismatch: "
+            f"expected {expected!r}, got {schema_dependency!r}",
+            file=sys.stderr,
+        )
+        return 1
     lock = json.loads((root / "package-lock.json").read_text(encoding="utf-8"))
     lock_packages = lock.get("packages", {})
     lock_versions = {
@@ -80,24 +104,30 @@ def main(argv: list[str] | None = None) -> int:
         "sdk": lock_packages.get("packages/sdk", {}).get("version"),
     }
     action_version = _action_default_version(root / "action.yml")
+    with (root / "workers" / "processor" / "uv.lock").open("rb") as handle:
+        uv_lock = tomllib.load(handle)
+    python_lock_versions = {
+        package.get("version")
+        for package in uv_lock.get("package", [])
+        if package.get("name") == "opencontext-video"
+    }
+    if python_lock_versions != {expected}:
+        print(
+            "uv.lock opencontext-video version mismatch: "
+            f"expected {expected!r}, got {sorted(python_lock_versions)!r}",
+            file=sys.stderr,
+        )
+        return 1
     values = {
         "tag": expected,
         "python": python_version,
         **{f"npm-{name}": version for name, version in npm_versions.items()},
         **{f"lock-{name}": version for name, version in lock_versions.items()},
         "action": action_version,
+        "uv-lock-python": next(iter(python_lock_versions)),
     }
     if len(set(values.values())) != 1:
         print(f"Version mismatch: {values}", file=sys.stderr)
-        return 1
-    expected_npm_name = "@kylosonic/opencontext-schemas"
-    npm_package = json.loads(npm_paths["schemas"].read_text(encoding="utf-8"))
-    if npm_package.get("name") != expected_npm_name:
-        print(
-            f"Expected npm package {expected_npm_name!r}, "
-            f"got {npm_package.get('name')!r}",
-            file=sys.stderr,
-        )
         return 1
     print("Release version verified across tag, package manifests, lockfile, and action:")
     for name, version in values.items():

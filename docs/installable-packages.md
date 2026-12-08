@@ -1,8 +1,9 @@
 # Installable Packages
 
-The `0.1.3` package line includes the Python worker/CLI, npm schemas, and the
-new npm SDK. Install them directly from their public registries after the next
-release publishes the SDK.
+The currently published `0.1.3` line contains the Python worker/CLI and npm
+schemas. The repository prepares `0.1.4`, which also contains the npm SDK.
+Install only versions that the release workflow has reported as published; do
+not pin the SDK to `0.1.3`, which does not exist in the registry.
 
 ## Python CLI
 
@@ -63,9 +64,15 @@ README, and the MIT license.
 
 ## npm SDK
 
+The SDK source is complete in `0.1.4`. After the protected `v0.1.4` release
+workflow publishes it, install the exact release version:
+
 ```bash
-npm install @kylosonic/opencontext-sdk@0.1.3
+npm install @kylosonic/opencontext-sdk@0.1.4
 ```
+
+Until that release is visible on npm, use the checked-out source package from
+`packages/sdk` rather than installing a nonexistent `0.1.3` artifact.
 
 The fetch-based client supports URL imports, direct and multipart uploads, job
 waiting over SSE with polling fallback, and Markdown/JSON exports. Create a

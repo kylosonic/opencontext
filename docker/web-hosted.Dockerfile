@@ -1,7 +1,9 @@
 # Self-contained PostgreSQL web image for a container host.
-FROM node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS base
+FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS base
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
+RUN apt-get update \
+  && apt-get upgrade -y \
+  && apt-get install -y --no-install-recommends openssl ca-certificates \
   && rm -rf /var/lib/apt/lists/*
 ENV CHECKPOINT_DISABLE=1 \
     PRISMA_HIDE_UPDATE_MESSAGE=1
@@ -11,6 +13,7 @@ COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/package.json
 COPY packages/config/package.json packages/config/package.json
 COPY packages/schemas/package.json packages/schemas/package.json
+COPY packages/sdk/package.json packages/sdk/package.json
 COPY apps/web/prisma apps/web/prisma
 COPY apps/web/prisma.config.ts apps/web/prisma.config.ts
 COPY docker/hosted-sqlite-types.d.ts apps/web/hosted-sqlite-types.d.ts
@@ -19,20 +22,24 @@ RUN mkdir -p apps/web/prisma
 COPY apps/web/prisma/postgres apps/web/prisma/postgres
 COPY apps/web/prisma.postgres.config.ts apps/web/prisma.postgres.config.ts
 ENV DATABASE_URL=postgresql://opencontext:opencontext@db:5432/opencontext?schema=public
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
 
 FROM dependencies AS builder
 COPY . .
-RUN npm run prisma:generate:postgres --workspace web
 RUN node --input-type=module -e "import fs from 'node:fs'; fs.copyFileSync('apps/web/next.config.ts', 'apps/web/next.standard.config.ts'); fs.copyFileSync('apps/web/next.hosted.config.ts', 'apps/web/next.config.ts')"
-RUN AUTH_SECRET=opencontext-build-only-auth-secret-not-for-runtime npm run build --workspace web
+RUN NEXT_OUTPUT_STANDALONE=1 \
+    AUTH_SECRET=opencontext-build-only-auth-secret-not-for-runtime \
+    npm run build --workspace web
 
 FROM base AS production-dependencies
 COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/package.json
 COPY packages/config/package.json packages/config/package.json
 COPY packages/schemas/package.json packages/schemas/package.json
-RUN npm ci --omit=dev --ignore-scripts \
+COPY packages/sdk/package.json packages/sdk/package.json
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --omit=dev --ignore-scripts --prefer-offline --no-audit --no-fund \
   && rm -rf node_modules/@prisma/adapter-better-sqlite3 node_modules/better-sqlite3
 
 FROM base AS runner
@@ -47,6 +54,11 @@ COPY --from=builder --chown=node:node /app/apps/web/prisma.config.ts ./apps/web/
 COPY --from=builder --chown=node:node /app/apps/web/prisma.postgres.config.ts ./apps/web/prisma.postgres.config.ts
 COPY --from=builder --chown=node:node /app/package.json ./package.json
 COPY --from=builder --chown=node:node /app/scripts/prisma-schema.mjs ./scripts/prisma-schema.mjs
+# npm is a build-time tool and ships its own dependency tree, including a
+# vulnerable tar release in the pinned Node base. The production image launches
+# Next.js and Prisma directly with node, so remove the package manager and its
+# bundled modules from the runtime attack surface.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \

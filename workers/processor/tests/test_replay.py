@@ -196,6 +196,25 @@ def test_validate_context_rejects_negative_and_nonzero_video_duration() -> None:
     )
 
 
+def test_validate_context_rejects_version_confidence_order_and_asset_index() -> None:
+    payload = _payload()
+    payload["formatVersion"] = 1
+    payload["evidence"][0]["confidence"] = 1.5
+    payload["transcript"].append({"start": 0, "end": 0.5, "text": "Out of order"})
+    payload["sourceAssets"] = [{"name": "one", "kind": "image", "order": 0}]
+    payload["evidence"][1]["source"]["assetIndex"] = 3
+
+    codes = {error["code"] for error in validate_context(payload)["errors"]}
+
+    assert {
+        "FORMAT_VERSION_UNSUPPORTED",
+        "EVIDENCE_CONFIDENCE_INVALID",
+        "TRANSCRIPT_ORDER_INVALID",
+        "EVIDENCE_ASSET_INDEX_INVALID",
+        "EVIDENCE_COVERAGE_INVALID",
+    } <= codes
+
+
 def test_valid_context_replays_as_evidence_linked_brief(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_text("[project]\nname='demo'", encoding="utf-8")
     (tmp_path / "app.py").write_text("print('demo')", encoding="utf-8")

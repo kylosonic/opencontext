@@ -8,7 +8,7 @@ import {
 } from "@/server/security/rate-limit";
 import { createMultipartUploadIntent } from "@/server/uploads";
 import {
-  errorWithLimit,
+  assertWorkspaceScope,
   requireAuthWithLimit,
 } from "@/server/session-guard";
 
@@ -37,17 +37,12 @@ export async function POST(request: Request): Promise<Response> {
     if (!parsed.success) {
       return errorResponse("VALIDATION_ERROR", "Multipart upload parameters are invalid");
     }
-    if (
-      authState.authType === "API_KEY" &&
-      parsed.data.workspaceId !== undefined &&
-      parsed.data.workspaceId !== authState.workspaceId
-    ) {
-      return errorWithLimit(
-        "FORBIDDEN",
-        "API key cannot upload to that team",
-        authState.limit,
-      );
-    }
+    const scopeDenied = assertWorkspaceScope(
+      authState,
+      parsed.data.workspaceId ?? null,
+      "API key cannot upload to that team",
+    );
+    if (scopeDenied) return scopeDenied;
 
     const result = await createMultipartUploadIntent({
       userId: authState.userId,

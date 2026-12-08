@@ -21,7 +21,7 @@ export default function PackagesPage() {
             Install
           </h2>
           <p className="mt-3">
-            Install from PyPI. The <code>local</code> extra provides local speech recognition.
+            Install the currently published release from PyPI. The <code>local</code> extra provides local speech recognition. The repository also prepares the unreleased <code>0.1.4</code> source line.
           </p>
           <div className="mt-4">
             <CodeBlock
@@ -46,7 +46,7 @@ export default function PackagesPage() {
             <CodeBlock
               wrap
               label="Install the TypeScript SDK"
-              code={`npm install @kylosonic/opencontext-sdk@0.1.3`}
+              code={`npm install @kylosonic/opencontext-sdk@0.1.4 # after publication`}
             />
           </div>
         </section>

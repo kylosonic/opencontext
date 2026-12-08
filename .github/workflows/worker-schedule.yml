@@ -19,14 +19,16 @@ permissions:
   issues: write
 
 jobs:
-  drain:
+  guard:
+    name: Guard free Actions execution
     if: github.repository == 'kylosonic/opencontext'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 5
+    outputs:
+      allowed: ${{ steps.visibility.outputs.allowed }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
       - name: Prevent private-repository compute charges
+        id: visibility
         env:
           GH_TOKEN: ${{ github.token }}
           ALLOW_PRIVATE_ACTIONS_MINUTES: ${{ vars.ALLOW_PRIVATE_ACTIONS_MINUTES }}
@@ -34,14 +36,29 @@ jobs:
           visibility="$(gh api "repos/$GITHUB_REPOSITORY" --jq '.visibility')"
           if [ "$visibility" != "public" ] && [ "$ALLOW_PRIVATE_ACTIONS_MINUTES" != "true" ]; then
             echo "::error::The continuous Actions relay is enabled only for this public repository. Set ALLOW_PRIVATE_ACTIONS_MINUTES=true only if you accept private Actions minute billing."
+            echo "allowed=false" >> "$GITHUB_OUTPUT"
             exit 1
           fi
+          echo "allowed=true" >> "$GITHUB_OUTPUT"
+
+  drain:
+    name: Drain queued jobs
+    needs: guard
+    if: needs.guard.outputs.allowed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 23
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
-          cache: pip
-          cache-dependency-path: workers/processor/pyproject.toml
+
+      - name: Cache uv downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/uv
+          key: uv-${{ runner.os }}-${{ hashFiles('workers/processor/uv.lock') }}
 
       - name: Cache transcription models
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -49,24 +66,30 @@ jobs:
           path: ~/.cache/huggingface
           key: hf-${{ runner.os }}-${{ vars.TRANSCRIPTION_MODEL || 'base' }}
 
-      - name: Install worker
+      - name: Install locked worker environment
+        working-directory: workers/processor
         run: |
-          python -m pip install --upgrade pip
-          pip install "./workers/processor[local]"
+          python -m pip install --disable-pip-version-check "uv==0.13.9"
+          uv sync --frozen --extra local
 
       - name: Require repository worker configuration
+        id: config
         env:
-          WORKER_API_URL: ${{ vars.WORKER_API_URL }}
+          RAW_WORKER_API_URL: ${{ vars.WORKER_API_URL }}
           WORKER_API_TOKEN: ${{ secrets.WORKER_API_TOKEN }}
         run: |
-          test -n "$WORKER_API_URL" || { echo "::error::Set the WORKER_API_URL repository variable"; exit 1; }
+          base_url="${RAW_WORKER_API_URL%/}"
+          while [[ "$base_url" == */ ]]; do base_url="${base_url%/}"; done
+          test -n "$base_url" || { echo "::error::Set the WORKER_API_URL repository variable"; exit 1; }
           test -n "$WORKER_API_TOKEN" || { echo "::error::Set the WORKER_API_TOKEN repository secret"; exit 1; }
+          echo "base_url=$base_url" >> "$GITHUB_OUTPUT"
 
       - name: Drain queue
+        working-directory: workers/processor
         env:
           OPENCONTEXT_SKIP_DOTENV: "1"
           CONTINUOUS_RELAY: ${{ github.event_name != 'workflow_dispatch' && '1' || '0' }}
-          WORKER_API_URL: ${{ vars.WORKER_API_URL }}
+          WORKER_API_URL: ${{ steps.config.outputs.base_url }}
           WORKER_API_TOKEN: ${{ secrets.WORKER_API_TOKEN }}
           WORKER_ID: gh-${{ github.run_id }}-${{ github.run_attempt }}
           TRANSCRIPTION_PROVIDER: faster_whisper
@@ -77,6 +100,7 @@ jobs:
           VISION_REQUEST_INTERVAL_SECONDS: "5"
           VISION_CONCURRENCY: "1"
           VISION_MAX_FRAMES: "60"
+          FRAME_SAMPLING_MODE: hybrid
           OCR_PROVIDER: vision
           TEXT_PROVIDER: template
           OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL || 'https://opencode.ai/inference/go/openai/v1' }}
@@ -85,38 +109,48 @@ jobs:
           # Scheduled runs stay alive while the next run waits in the serialized
           # concurrency group. A repository dispatch also stays alive long
           # enough to drain follow-up jobs after the triggering job. Manual runs
-          # exit when the queue is empty so they do not hold a runner
-          # unnecessarily.
+          # exit when the queue is empty so they do not hold a runner.
           if [ "$CONTINUOUS_RELAY" = "1" ]; then
-            python -m oc_worker.main --drain-seconds 900
+            uv run --frozen python -m oc_worker.main --drain-seconds 1140
           else
-            python -m oc_worker.main --drain-seconds 900 --exit-on-idle
+            uv run --frozen python -m oc_worker.main --drain-seconds 1140 --exit-on-idle
           fi
-        timeout-minutes: 17
+        timeout-minutes: 21
+
+  operations:
+    name: Fast operations checks
+    needs: guard
+    if: needs.guard.outputs.allowed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Resolve operations target
+        id: target
+        env:
+          RAW_WORKER_API_URL: ${{ vars.WORKER_API_URL }}
+          OPS_API_TOKEN: ${{ secrets.OPS_API_TOKEN }}
+        run: |
+          base_url="${RAW_WORKER_API_URL%/}"
+          while [[ "$base_url" == */ ]]; do base_url="${base_url%/}"; done
+          test -n "$base_url" || { echo "::error::WORKER_API_URL is required for operations checks."; exit 1; }
+          test -n "$OPS_API_TOKEN" || { echo "::error::OPS_API_TOKEN is required for operations checks."; exit 1; }
+          echo "base_url=$base_url" >> "$GITHUB_OUTPUT"
 
       - name: Check operations alerts
         id: ops_check
-        if: always()
         env:
-          OPENCONTEXT_BASE_URL: ${{ vars.WORKER_API_URL }}
+          OPENCONTEXT_BASE_URL: ${{ steps.target.outputs.base_url }}
           OPS_API_TOKEN: ${{ secrets.OPS_API_TOKEN }}
           ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
           ALERT_WEBHOOK_SECRET: ${{ secrets.ALERT_WEBHOOK_SECRET }}
-        run: |
-          if [ -z "$OPENCONTEXT_BASE_URL" ]; then
-            echo "::error::WORKER_API_URL is required for the operations check."
-            exit 1
-          fi
-          if [ -z "$OPS_API_TOKEN" ]; then
-            echo "::warning::OPS_API_TOKEN is not set on the repository; operations checks were skipped."
-            exit 0
-          fi
-          node scripts/check-operations.mjs
+        run: node scripts/check-operations.mjs
 
       - name: Sync operations incident issue
         if: always() && (steps.ops_check.outcome == 'success' || steps.ops_check.outcome == 'failure')
         env:
-          WORKER_API_URL: ${{ vars.WORKER_API_URL }}
+          WORKER_API_URL: ${{ steps.target.outputs.base_url }}
           OPS_API_TOKEN: ${{ secrets.OPS_API_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -125,23 +159,13 @@ jobs:
           INCIDENT_STATUS: ${{ steps.ops_check.outcome == 'success' && 'healthy' || 'unhealthy' }}
           INCIDENT_SUMMARY_PATH: .artifacts/operations/summary.json
           INCIDENT_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          if [ -z "$WORKER_API_URL" ] || [ -z "$OPS_API_TOKEN" ]; then
-            echo "Operations incident sync skipped because WORKER_API_URL or OPS_API_TOKEN is unset."
-            exit 0
-          fi
-          node scripts/github-incident-alert.mjs
+        run: node scripts/github-incident-alert.mjs
 
       - name: Reconcile terminal usage records
-        if: always()
         env:
-          OPENCONTEXT_BASE_URL: ${{ vars.WORKER_API_URL }}
+          OPENCONTEXT_BASE_URL: ${{ steps.target.outputs.base_url }}
           OPS_API_TOKEN: ${{ secrets.OPS_API_TOKEN }}
         run: |
-          if [ -z "$OPENCONTEXT_BASE_URL" ] || [ -z "$OPS_API_TOKEN" ]; then
-            echo "::warning::Usage reconciliation skipped because WORKER_API_URL or OPS_API_TOKEN is unset."
-            exit 0
-          fi
           curl --fail-with-body --silent --show-error \
             --retry 3 --retry-all-errors --max-time 30 \
             -X POST \
@@ -149,17 +173,23 @@ jobs:
             "$OPENCONTEXT_BASE_URL/api/ops/usage/reconcile"
 
       - name: Retry due outbound webhooks
-        if: always()
         env:
-          OPENCONTEXT_BASE_URL: ${{ vars.WORKER_API_URL }}
+          OPENCONTEXT_BASE_URL: ${{ steps.target.outputs.base_url }}
           OPS_API_TOKEN: ${{ secrets.OPS_API_TOKEN }}
         run: |
-          if [ -z "$OPENCONTEXT_BASE_URL" ] || [ -z "$OPS_API_TOKEN" ]; then
-            echo "::warning::Webhook dispatch skipped because WORKER_API_URL or OPS_API_TOKEN is unset."
-            exit 0
-          fi
           curl --fail-with-body --silent --show-error \
             --retry 3 --retry-all-errors --max-time 120 \
             -X POST \
             -H "Authorization: Bearer $OPS_API_TOKEN" \
             "$OPENCONTEXT_BASE_URL/api/ops/webhooks/dispatch"
+
+      - name: Sweep expired data
+        env:
+          OPENCONTEXT_BASE_URL: ${{ steps.target.outputs.base_url }}
+          OPS_API_TOKEN: ${{ secrets.OPS_API_TOKEN }}
+        run: |
+          curl --fail-with-body --silent --show-error \
+            --retry 3 --retry-all-errors --max-time 120 \
+            -X POST \
+            -H "Authorization: Bearer $OPS_API_TOKEN" \
+            "$OPENCONTEXT_BASE_URL/api/admin/retention-sweep"

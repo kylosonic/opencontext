@@ -8,6 +8,7 @@ import {
 } from "@/server/security/rate-limit";
 import { completeUpload } from "@/server/uploads";
 import {
+  assertWorkspaceScope,
   errorWithLimit,
   requireAuthWithLimit,
 } from "@/server/session-guard";
@@ -36,13 +37,12 @@ export async function POST(_request: Request, context: RouteContext): Promise<Re
       if (!intent) {
         return errorWithLimit("NOT_FOUND", "Upload intent not found", authState.limit);
       }
-      if (intent.workspaceId !== authState.workspaceId) {
-        return errorWithLimit(
-          "FORBIDDEN",
-          "API key cannot complete this upload",
-          authState.limit,
-        );
-      }
+      const scopeDenied = assertWorkspaceScope(
+        authState,
+        intent.workspaceId,
+        "API key cannot complete this upload",
+      );
+      if (scopeDenied) return scopeDenied;
     }
     const result = await completeUpload(id, authState.userId);
     switch (result.kind) {

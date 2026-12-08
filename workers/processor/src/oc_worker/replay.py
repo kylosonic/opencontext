@@ -62,6 +62,14 @@ def _collection_text(collection: str, item: Any) -> str | None:
 def validate_context(payload: dict[str, Any]) -> dict[str, Any]:
     """Return a deterministic report of context invariants used during replay."""
     errors: list[dict[str, str]] = []
+    if payload.get("formatVersion") != 2:
+        errors.append(
+            _error(
+                "FORMAT_VERSION_UNSUPPORTED",
+                "formatVersion",
+                "Replay supports context formatVersion 2 only",
+            )
+        )
     source = payload.get("source")
     duration: float | None = None
     if not isinstance(source, dict):
@@ -95,6 +103,7 @@ def validate_context(payload: dict[str, Any]) -> dict[str, Any]:
         evidence = []
 
     seen_ids: set[int] = set()
+    covered_sources: set[tuple[str, int]] = set()
     for position, record in enumerate(evidence):
         path = f"evidence[{position}]"
         if not isinstance(record, dict):
@@ -153,6 +162,17 @@ def validate_context(payload: dict[str, Any]) -> dict[str, Any]:
                     f"Unknown certainty: {certainty or '(missing)'}",
                 )
             )
+        confidence = record.get("confidence")
+        if confidence is not None:
+            numeric_confidence = _number(confidence)
+            if numeric_confidence is None or not 0.0 <= numeric_confidence <= 1.0:
+                errors.append(
+                    _error(
+                        "EVIDENCE_CONFIDENCE_INVALID",
+                        f"{path}.confidence",
+                        "Evidence confidence must be between 0 and 1",
+                    )
+                )
 
         timestamp = _number(record.get("timestampSec"))
         if timestamp is None or timestamp < 0:
@@ -232,6 +252,24 @@ def validate_context(payload: dict[str, Any]) -> dict[str, Any]:
                 )
             )
             continue
+        covered_sources.add((collection, index))
+        asset_index = evidence_source.get("assetIndex")
+        if asset_index is not None:
+            source_assets = payload.get("sourceAssets")
+            if (
+                isinstance(asset_index, bool)
+                or not isinstance(asset_index, int)
+                or asset_index < 0
+                or not isinstance(source_assets, list)
+                or asset_index >= len(source_assets)
+            ):
+                errors.append(
+                    _error(
+                        "EVIDENCE_ASSET_INDEX_INVALID",
+                        f"{path}.source.assetIndex",
+                        "Evidence assetIndex must reference sourceAssets",
+                    )
+                )
         items = payload.get(collection)
         if not isinstance(items, list):
             errors.append(
@@ -334,6 +372,7 @@ def validate_context(payload: dict[str, Any]) -> dict[str, Any]:
         )
     else:
         transcript_count = len(transcript)
+        previous_start = -1.0
         for index, segment in enumerate(transcript):
             path = f"transcript[{index}]"
             if not isinstance(segment, dict):
@@ -355,6 +394,16 @@ def validate_context(payload: dict[str, Any]) -> dict[str, Any]:
                         "Transcript start must be non-negative",
                     )
                 )
+            elif start < previous_start:
+                errors.append(
+                    _error(
+                        "TRANSCRIPT_ORDER_INVALID",
+                        f"{path}.start",
+                        "Transcript segments must be chronological",
+                    )
+                )
+            if start is not None and start >= 0:
+                previous_start = start
             if end is None or (start is not None and end < start):
                 errors.append(
                     _error(
@@ -369,6 +418,14 @@ def validate_context(payload: dict[str, Any]) -> dict[str, Any]:
                         "TRANSCRIPT_END_OUT_OF_RANGE",
                         f"{path}.end",
                         "Transcript end exceeds source duration",
+                    )
+                )
+            if ("transcript", index) not in covered_sources:
+                errors.append(
+                    _error(
+                        "EVIDENCE_COVERAGE_INVALID",
+                        path,
+                        "Transcript segment is missing evidence coverage",
                     )
                 )
             if not str(segment.get("text") or "").strip():

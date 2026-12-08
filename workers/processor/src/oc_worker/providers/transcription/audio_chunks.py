@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import tempfile
 import wave
 from collections.abc import Iterator
@@ -40,14 +41,18 @@ def timed_segments(text: str, start: float, duration: float) -> list[Segment]:
     pieces = split_transcript(text)
     if not pieces:
         return []
+    safe_start = max(0.0, float(start)) if math.isfinite(float(start)) else 0.0
+    safe_duration = (
+        max(0.0, float(duration)) if math.isfinite(float(duration)) else 0.0
+    )
     total_chars = sum(len(piece) for piece in pieces)
-    cursor = start
+    cursor = safe_start
     segments: list[Segment] = []
     for index, piece in enumerate(pieces):
         end = (
-            start + duration
+            safe_start + safe_duration
             if index == len(pieces) - 1
-            else cursor + duration * (len(piece) / total_chars)
+            else cursor + safe_duration * (len(piece) / total_chars)
         )
         segments.append(
             Segment(
@@ -58,6 +63,22 @@ def timed_segments(text: str, start: float, duration: float) -> list[Segment]:
         )
         cursor = end
     return segments
+
+
+def transcript_text(value: object) -> str:
+    """Extract text from scalar or list-shaped provider content parts."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        for key in ("text", "content", "value"):
+            if key in value:
+                return transcript_text(value[key])
+        return ""
+    if isinstance(value, list):
+        return " ".join(
+            part for item in value if (part := transcript_text(item))
+        ).strip()
+    return ""
 
 
 @dataclass(frozen=True)

@@ -5,7 +5,12 @@ import {
   applyRateLimitHeaders,
   RATE_LIMITS,
 } from "@/server/security/rate-limit";
-import { requireAuthWithLimit } from "@/server/session-guard";
+import {
+  assertJobWorkspaceScope,
+  errorWithLimit,
+  requireAuthWithLimit,
+} from "@/server/session-guard";
+import { authenticateApiKey } from "@/server/security/api-keys";
 import type { JobStatus } from "@kylosonic/opencontext-schemas";
 
 export const runtime = "nodejs";
@@ -19,6 +24,12 @@ const HEARTBEAT_MS = 15_000;
 const MAX_STREAM_MS = 240_000;
 const MAX_CONCURRENT_STREAMS = 5;
 const activeStreams = new Map<string, number>();
+
+// Concurrent-stream protection is intentionally per server instance. The
+// route's DB-backed request rate limit remains the cross-instance invariant,
+// while this small map prevents one browser from monopolizing a single
+// serverless instance. Multi-instance deployments therefore permit up to this
+// cap per warm instance, never an unbounded global number.
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -60,17 +71,17 @@ export async function GET(
     const { id } = await context.params;
     const initial = await getJob(id, authState.userId);
     if (initial.kind === "NOT_FOUND") {
-      return errorResponse("NOT_FOUND", "Job not found");
+      return errorWithLimit("NOT_FOUND", "Job not found", authState.limit);
     }
     if (initial.kind === "FORBIDDEN") {
-      return errorResponse("FORBIDDEN", "You don't have access to this job");
+      return errorWithLimit(
+        "FORBIDDEN",
+        "You don't have access to this job",
+        authState.limit,
+      );
     }
-    if (
-      authState.authType === "API_KEY" &&
-      initial.job.workspaceId !== authState.workspaceId
-    ) {
-      return errorResponse("FORBIDDEN", "API key cannot access this job");
-    }
+    const initialScopeDenied = assertJobWorkspaceScope(authState, initial.job);
+    if (initialScopeDenied) return initialScopeDenied;
 
     const encoder = new TextEncoder();
     const userId = authState.userId;
@@ -103,6 +114,7 @@ export async function GET(
         async start(controller) {
           let closed = false;
           let lastWrite = Date.now();
+          let lastAuthCheck = Date.now();
           const streamStartedAt = Date.now();
           const close = () => {
             if (closed) return;
@@ -145,6 +157,18 @@ export async function GET(
               await sleep(POLL_MS, streamAbort.signal);
               if (closed || streamAbort.signal.aborted) break;
               try {
+                if (
+                  authState.authType === "API_KEY" &&
+                  Date.now() - lastAuthCheck >= 60_000
+                ) {
+                  lastAuthCheck = Date.now();
+                  const currentKey = await authenticateApiKey(request);
+                  if (!currentKey) {
+                    send("access-revoked", { id });
+                    close();
+                    break;
+                  }
+                }
                 const current = await prisma.job.findUnique({
                   where: { id },
                   select: { updatedAt: true, status: true },
@@ -157,11 +181,13 @@ export async function GET(
                 const cursor = `${current.updatedAt.toISOString()}:${current.status}`;
                 if (cursor !== lastCursor) {
               const detail = await getJob(id, userId);
-              if (
-                detail.kind !== "OK" ||
-                (authState.authType === "API_KEY" &&
-                  detail.job.workspaceId !== authState.workspaceId)
-              ) {
+              if (detail.kind !== "OK") {
+                    send("access-revoked", { id });
+                    close();
+                    break;
+                  }
+                  const scopeDenied = assertJobWorkspaceScope(authState, detail.job);
+                  if (scopeDenied) {
                     send("access-revoked", { id });
                     close();
                     break;

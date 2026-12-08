@@ -22,6 +22,51 @@ export interface UploadedPartRecord {
   sizeBytes: number;
 }
 
+function expectedPartSize(
+  intent: { totalParts: number | null; chunkSizeBytes: number | null; sizeBytes: number },
+  partNumber: number,
+): number | null {
+  if (
+    !intent.totalParts ||
+    !intent.chunkSizeBytes ||
+    !Number.isInteger(partNumber) ||
+    partNumber < 1 ||
+    partNumber > intent.totalParts
+  ) {
+    return null;
+  }
+  return partNumber < intent.totalParts
+    ? intent.chunkSizeBytes
+    : intent.sizeBytes - (intent.totalParts - 1) * intent.chunkSizeBytes;
+}
+
+async function recordUploadedPart(
+  uploadId: string,
+  part: UploadedPartRecord,
+): Promise<UploadedPartRecord[]> {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const fresh = await prisma.uploadIntent.findUnique({
+      where: { id: uploadId },
+      select: { uploadedPartsJson: true },
+    });
+    if (!fresh) throw new Error("Upload intent disappeared while recording a part");
+    const parts = parseUploadedParts(fresh.uploadedPartsJson).filter(
+      (entry) => entry.partNumber !== part.partNumber,
+    );
+    parts.push(part);
+    parts.sort((left, right) => left.partNumber - right.partNumber);
+    const changed = await prisma.uploadIntent.updateMany({
+      where: {
+        id: uploadId,
+        uploadedPartsJson: fresh.uploadedPartsJson,
+      },
+      data: { uploadedPartsJson: JSON.stringify(parts) },
+    });
+    if (changed.count === 1) return parts;
+  }
+  throw new Error("Upload part state changed repeatedly; retry the upload");
+}
+
 export interface CreateMultipartUploadInput {
   userId: string;
   filename: string;
@@ -262,10 +307,10 @@ export async function storeUploadChunk(
     };
   }
 
-  const expectedSize =
-    partNumber < intent.totalParts
-      ? intent.chunkSizeBytes
-      : intent.sizeBytes - (intent.totalParts - 1) * intent.chunkSizeBytes;
+  const expectedSize = expectedPartSize(intent, partNumber);
+  if (expectedSize === null) {
+    return { kind: "INVALID_PART", message: "Upload part metadata is invalid" };
+  }
 
   if (bytes.byteLength !== expectedSize) {
     return {
@@ -281,21 +326,10 @@ export async function storeUploadChunk(
     bytes,
   );
 
-  const uploadedPartsCount = await prisma.$transaction(async (tx) => {
-    const fresh = await tx.uploadIntent.findUnique({
-      where: { id: intent.id },
-      select: { uploadedPartsJson: true },
-    });
-    const parts = parseUploadedParts(fresh?.uploadedPartsJson).filter(
-      (entry) => entry.partNumber !== partNumber,
-    );
-    parts.push({ partNumber, etag, sizeBytes: bytes.byteLength });
-    parts.sort((a, b) => a.partNumber - b.partNumber);
-    await tx.uploadIntent.update({
-      where: { id: intent.id },
-      data: { uploadedPartsJson: JSON.stringify(parts) },
-    });
-    return parts.length;
+  const parts = await recordUploadedPart(intent.id, {
+    partNumber,
+    etag,
+    sizeBytes: bytes.byteLength,
   });
 
   return {
@@ -303,7 +337,88 @@ export async function storeUploadChunk(
     partNumber,
     etag,
     sizeBytes: bytes.byteLength,
-    uploadedPartsCount,
+    uploadedPartsCount: parts.length,
+    totalParts: intent.totalParts,
+  };
+}
+
+type UploadChunkLookupFailure =
+  | { kind: "NOT_FOUND" }
+  | { kind: "FORBIDDEN" }
+  | { kind: "EXPIRED" }
+  | { kind: "IN_PROGRESS" };
+
+/** Return a direct S3 part URL, or null when the local proxy route is required. */
+export async function presignUploadChunk(
+  uploadId: string,
+  userId: string,
+  partNumber: number,
+): Promise<
+  | UploadChunkLookupFailure
+  | { kind: "INVALID_PART"; message: string }
+  | { kind: "OK"; url: string | null; expiresInSec: number }
+> {
+  const lookup = await getUploadIntent(uploadId, userId);
+  if (lookup.kind !== "OK") return lookup;
+  const { intent } = lookup;
+  if (!intent.multipartUploadId || !intent.chunkSizeBytes || !intent.totalParts) {
+    return { kind: "INVALID_PART", message: "Upload intent is not a multipart upload" };
+  }
+  const sizeBytes = expectedPartSize(intent, partNumber);
+  if (sizeBytes === null) {
+    return { kind: "INVALID_PART", message: "Upload part number is out of range" };
+  }
+  const expiresInSec = 900;
+  const url = await storage.presignUploadPart(
+    intent.tempKey,
+    intent.multipartUploadId,
+    partNumber,
+    sizeBytes,
+    expiresInSec,
+  );
+  return { kind: "OK", url, expiresInSec };
+}
+
+/** Confirm a direct S3 part using server-visible ListParts metadata. */
+export async function confirmUploadChunk(
+  uploadId: string,
+  userId: string,
+  partNumber: number,
+): Promise<StoreUploadChunkResult> {
+  const lookup = await getUploadIntent(uploadId, userId);
+  if (lookup.kind !== "OK") return lookup;
+  const { intent } = lookup;
+  if (!intent.multipartUploadId || !intent.chunkSizeBytes || !intent.totalParts) {
+    return { kind: "INVALID_PART", message: "Upload intent is not a multipart upload" };
+  }
+  const expectedSize = expectedPartSize(intent, partNumber);
+  if (expectedSize === null) {
+    return { kind: "INVALID_PART", message: "Upload part number is out of range" };
+  }
+  const remotePart = (await storage.listMultipartParts(
+    intent.tempKey,
+    intent.multipartUploadId,
+  )).find((part) => part.partNumber === partNumber);
+  if (!remotePart) {
+    return { kind: "INVALID_PART", message: "The uploaded part is not visible in storage" };
+  }
+  if (remotePart.sizeBytes !== expectedSize) {
+    return {
+      kind: "INVALID_PART",
+      message: `Part ${partNumber} must be ${expectedSize} bytes (received ${remotePart.sizeBytes})`,
+    };
+  }
+  const parts = await recordUploadedPart(intent.id, {
+    partNumber,
+    etag: remotePart.etag,
+    sizeBytes: remotePart.sizeBytes,
+  });
+  return {
+    kind: "OK",
+    partNumber,
+    etag: remotePart.etag,
+    sizeBytes: remotePart.sizeBytes,
+    uploadedPartsCount: parts.length,
     totalParts: intent.totalParts,
   };
 }

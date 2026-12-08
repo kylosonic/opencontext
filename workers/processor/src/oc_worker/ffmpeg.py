@@ -15,6 +15,7 @@ Duration/Stream information. A missing audio stream is reported as
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -33,18 +34,27 @@ from oc_worker.process_sandbox import (
     run_sandboxed,
 )
 
-_DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
+_DURATION_RE = re.compile(r"^  Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
 # Resolution tokens in ffmpeg's stream summary are plain decimal dimensions
 # (for example ``320x180``). The codec/stream section also contains hex
 # identifiers such as ``[0x1]`` and ``(avc1 / 0x31637661)``; requiring a
 # non-zero first digit keeps those from being mistaken for ``width x height``.
 _RESOLUTION_RE = re.compile(r"(?<!\w)([1-9]\d{0,5})x([1-9]\d{0,5})(?!\w)")
 _MAX_SANE_DIMENSION = 100_000
-_STREAM_RE = re.compile(r"Stream #\d+:\d+")
-_SHOWINFO_PTS_RE = re.compile(r"pts_time:\s*([0-9]+(?:\.[0-9]+)?)")
+_STREAM_RE = re.compile(r"^  Stream #\d+:\d+")
+_SHOWINFO_PTS_RE = re.compile(r"pts_time:\s*(-?(?:\d+(?:\.\d+)?|N/A))")
 
 FFMPEG_TIMEOUT_SECONDS = int(FFMPEG_LIMITS.timeout_seconds)
 MAX_MEDIA_DURATION_SECONDS = 1800
+_BOUNDED_INPUT_ARGS = (
+    "-hide_banner",
+    "-threads",
+    "2",
+    "-probesize",
+    "16000000",
+    "-analyzeduration",
+    "10000000",
+)
 
 
 def _ffmpeg_path(explicit: str | None = None) -> str:
@@ -107,6 +117,7 @@ def _probe_with_ffprobe(target: str, ffmpeg: str) -> dict[str, Any] | None:
             ffprobe,
             "-v",
             "error",
+            "-hide_banner",
             "-nostdin",
             *input_args,
             "-show_entries",
@@ -140,7 +151,7 @@ def _probe_with_ffprobe(target: str, ffmpeg: str) -> dict[str, Any] | None:
 def _probe_with_ffmpeg_stderr(target: str, ffmpeg: str) -> dict[str, Any]:
     input_args, input_path = media_input_args(target)
     proc = _run(
-        [ffmpeg, "-nostdin", *input_args],
+        [ffmpeg, *_BOUNDED_INPUT_ARGS, *input_args],
         limits=PROBE_LIMITS,
         input_path=input_path,
     )
@@ -187,9 +198,10 @@ def _probe_with_ffmpeg_stderr(target: str, ffmpeg: str) -> dict[str, Any]:
 
 def _float_or_none(value: Any) -> float | None:
     try:
-        return float(value)
+        parsed = float(value)
     except (TypeError, ValueError):
         return None
+    return parsed if math.isfinite(parsed) and parsed > 0 else None
 
 
 def extract_audio(
@@ -211,7 +223,7 @@ def extract_audio(
     proc = _run(
         [
             ffmpeg,
-            "-nostdin",
+            *_BOUNDED_INPUT_ARGS,
             *input_args,
             "-y",
             "-t",
@@ -261,7 +273,11 @@ def build_hybrid_filter(fps: float, max_width: int, scene_threshold: float) -> s
 
 def parse_showinfo_timestamps(stderr: str) -> list[float]:
     """Extract ordered pts_time timestamps logged by FFmpeg's showinfo filter."""
-    return [float(match.group(1)) for match in _SHOWINFO_PTS_RE.finditer(stderr)]
+    return [
+        float(match.group(1))
+        for match in _SHOWINFO_PTS_RE.finditer(stderr)
+        if match.group(1) != "N/A"
+    ]
 
 
 def _extract_fixed_frames(
@@ -285,7 +301,7 @@ def _extract_fixed_frames(
         [
             ffmpeg,
             "-y",
-            "-nostdin",
+            *_BOUNDED_INPUT_ARGS,
             *input_args,
             "-t",
             f"{max_duration_seconds:g}",
@@ -346,7 +362,7 @@ def extract_frames(
         [
             ffmpeg,
             "-y",
-            "-nostdin",
+            *_BOUNDED_INPUT_ARGS,
             *input_args,
             "-t",
             f"{max_duration_seconds:g}",
@@ -426,7 +442,7 @@ def extract_image_frame(
         [
             ffmpeg,
             "-y",
-            "-nostdin",
+            *_BOUNDED_INPUT_ARGS,
             *input_args,
             "-frames:v",
             "1",
@@ -454,7 +470,7 @@ def extract_image_frame(
 
 def _bounded_scale(max_edge: int) -> str:
     """Scale the long edge while bounding both wide and tall inputs."""
-    edge = max(1, int(max_edge))
+    edge = max(2, int(max_edge))
     return (
         f"scale='if(gte(iw,ih),min({edge},iw),-2)':"
         f"'if(gte(iw,ih),-2,min({edge},ih))'"

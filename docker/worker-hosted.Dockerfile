@@ -1,6 +1,6 @@
 # Container image for an always-running worker on a container host.
 # The repository's worker.Dockerfile remains the preferred local image.
-FROM python:3.13-slim@sha256:7249d5587b78209a006dc4a3b5340678f84ea729239193aa559962cd8c1fce50
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 WORKDIR /app
 
 ENV PYTHONUNBUFFERED=1 \
@@ -10,7 +10,10 @@ ENV PYTHONUNBUFFERED=1 \
     TMPDIR=/tmp \
     XDG_CACHE_HOME=/tmp/.cache \
     OPENCONTEXT_SKIP_DOTENV=1
-RUN mkdir -p /models \
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /models \
     && groupadd --system --gid 10001 worker \
     && useradd --system --uid 10001 --gid worker --home-dir /home/worker worker \
     && mkdir -p /home/worker \
@@ -22,11 +25,12 @@ COPY workers/processor/pyproject.toml workers/processor/README.md workers/proces
 COPY workers/processor/src ./src
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install ".[local]" \
+    && python -m pip uninstall -y pip setuptools \
     && chown -R worker:worker /app
 RUN ln -s /app /home/worker/app
 
 USER worker
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
-    CMD python -c "from pathlib import Path; cmd=Path('/proc/1/cmdline').read_bytes(); assert b'oc_worker.main' in cmd"
+    CMD python -c "from pathlib import Path; import time; p=Path('/tmp/oc-worker-health'); raise SystemExit(0 if p.is_file() and time.time() - p.stat().st_mtime <= 90 else 1)"
 CMD ["python", "-m", "oc_worker.main"]

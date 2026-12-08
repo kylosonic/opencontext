@@ -26,12 +26,12 @@ export async function getJob(jobId: string, userId: string): Promise<GetJobResul
   if (!job) {
     return { kind: "NOT_FOUND" };
   }
-  if (job.userId !== userId) {
-    if (!job.workspaceId || !(await canAccessWorkspace(job.workspaceId, userId))) {
-      return { kind: "FORBIDDEN" };
-    }
+  if (!job.workspaceId) {
+    if (job.userId !== userId) return { kind: "FORBIDDEN" };
+  } else if (!(await canAccessWorkspace(job.workspaceId, userId))) {
+    return { kind: "FORBIDDEN" };
   }
-  const canManage = job.userId === userId || (await canManageJob(job, userId));
+  const canManage = await canManageJob(job, userId);
   return {
     kind: "OK",
     canManage,
@@ -53,10 +53,8 @@ export async function getOwnedJobRow(
   if (!job) {
     return { kind: "NOT_FOUND" };
   }
-  if (job.userId !== userId) {
-    if (!(await canManageJob(job, userId, permission))) {
-      return { kind: "FORBIDDEN" };
-    }
+  if (!(await canManageJob(job, userId, permission))) {
+    return { kind: "FORBIDDEN" };
   }
   return { kind: "OK", job };
 }

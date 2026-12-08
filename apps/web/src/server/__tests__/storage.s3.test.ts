@@ -23,7 +23,9 @@ const state = vi.hoisted(() => {
 vi.mock("@aws-sdk/client-s3", () => {
   const make = (name: string) =>
     class {
+      readonly input: Record<string, unknown>;
       constructor(input: Record<string, unknown>) {
+        this.input = input;
         state.commands.push({ name, input });
       }
     };
@@ -41,6 +43,7 @@ vi.mock("@aws-sdk/client-s3", () => {
     DeleteObjectCommand: make("DeleteObjectCommand"),
     DeleteObjectsCommand: make("DeleteObjectsCommand"),
     HeadObjectCommand: make("HeadObjectCommand"),
+    ListPartsCommand: make("ListPartsCommand"),
     CreateMultipartUploadCommand: make("CreateMultipartUploadCommand"),
     UploadPartCommand: make("UploadPartCommand"),
     CompleteMultipartUploadCommand: make("CompleteMultipartUploadCommand"),
@@ -116,7 +119,15 @@ describe("S3Storage (mocked AWS SDK)", () => {
 
   it("put sends PutObjectCommand with bucket, key, length and content type", async () => {
     const storage = new S3Storage(config);
-    state.sendMock.mockResolvedValue({});
+    state.sendMock.mockImplementation(async (command: { input?: { Body?: Readable } }) => {
+      if (command.input?.Body) {
+        for await (const chunk of command.input.Body) {
+          void chunk;
+          // Drain the command body exactly as the real HTTP handler does.
+        }
+      }
+      return {};
+    });
     await storage.put("jobs/j1/source.mp4", testStream(), {
       sizeBytes: TEST_BYTES.length,
       contentType: "video/mp4",
@@ -128,6 +139,27 @@ describe("S3Storage (mocked AWS SDK)", () => {
     expect(input.ContentLength).toBe(TEST_BYTES.length);
     expect(input.ContentType).toBe("video/mp4");
     expect(input.Body).toBeInstanceOf(Readable);
+  });
+
+  it("writes an unknown-length stream without trusting a client length", async () => {
+    const storage = new S3Storage(config);
+    state.sendMock.mockImplementation(async (command: { input?: { Body?: Readable } }) => {
+      if (command.input?.Body) {
+        for await (const chunk of command.input.Body) {
+          void chunk;
+          // Drain the stream so the bounded size counter advances.
+        }
+      }
+      return {};
+    });
+    const result = await storage.putBounded("incoming/remote.png", testStream(), {
+      maxBytes: 8,
+      contentType: "image/png",
+    });
+    expect(result.sizeBytes).toBe(TEST_BYTES.length);
+    const input = lastCommand("PutObjectCommand");
+    expect(input.ContentLength).toBeUndefined();
+    expect(input.ContentType).toBe("image/png");
   });
 
   it("get returns the object bytes", async () => {
@@ -224,6 +256,38 @@ describe("S3Storage (mocked AWS SDK)", () => {
 
     state.sendMock.mockRejectedValueOnce({ name: "NoSuchKey" });
     expect(await storage.stream("missing")).toBeNull();
+  });
+
+  it("passes an inclusive byte range to GetObject", async () => {
+    const storage = new S3Storage(config);
+    const body = new Blob(["range"]).stream();
+    state.sendMock.mockResolvedValueOnce({ Body: { transformToWebStream: () => body } });
+    expect(await storage.stream("jobs/j1/source.mp4", { start: 10, end: 19 })).toBe(body);
+    expect(lastCommand("GetObjectCommand").Range).toBe("bytes=10-19");
+  });
+
+  it("presigns and lists server-visible multipart parts", async () => {
+    const storage = new S3Storage(config);
+    expect(
+      await storage.presignUploadPart("incoming/big.mp4", "mp-1", 2, 5 * 1024 * 1024),
+    ).toBe("https://signed.example/oc-media/key?token=abc");
+    expect(lastCommand("UploadPartCommand")).toMatchObject({
+      Key: "incoming/big.mp4",
+      UploadId: "mp-1",
+      PartNumber: 2,
+      ContentLength: 5 * 1024 * 1024,
+    });
+
+    state.sendMock.mockResolvedValueOnce({
+      Parts: [{ PartNumber: 2, ETag: '"etag-2"', Size: 5 * 1024 * 1024 }],
+    });
+    expect(await storage.listMultipartParts("incoming/big.mp4", "mp-1")).toEqual([
+      { partNumber: 2, etag: '"etag-2"', sizeBytes: 5 * 1024 * 1024 },
+    ]);
+    expect(lastCommand("ListPartsCommand")).toMatchObject({
+      Key: "incoming/big.mp4",
+      UploadId: "mp-1",
+    });
   });
 
   it("routes multipart init, uploadPart, complete, and abort to AWS SDK commands", async () => {

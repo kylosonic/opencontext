@@ -7,23 +7,37 @@ import stat
 from pathlib import Path
 
 MEDIA_EXTENSIONS = {
-    ".avi",
+    ".aac",
+    ".flac",
     ".jpeg",
     ".jpg",
     ".mkv",
     ".mov",
+    ".mp3",
     ".mp4",
+    ".m4a",
+    ".ogg",
     ".pdf",
     ".png",
+    ".wav",
     ".webm",
     ".webp",
 }
+
+DEFAULT_MAX_MEDIA_BYTES = 500 * 1024 * 1024
+DEFAULT_MAX_CONTEXT_BYTES = 64 * 1024 * 1024
 
 
 class WorkspaceSandbox:
     """Resolve user-supplied paths only beneath explicitly allowed roots."""
 
-    def __init__(self, roots: list[str | Path]) -> None:
+    def __init__(
+        self,
+        roots: list[str | Path],
+        *,
+        max_media_bytes: int = DEFAULT_MAX_MEDIA_BYTES,
+        max_context_bytes: int = DEFAULT_MAX_CONTEXT_BYTES,
+    ) -> None:
         resolved: list[Path] = []
         for value in roots:
             root = Path(value).expanduser().resolve()
@@ -36,6 +50,8 @@ class WorkspaceSandbox:
                 "OPENCONTEXT_WORKSPACE_ROOTS"
             )
         self.roots = tuple(dict.fromkeys(resolved))
+        self.max_media_bytes = max(1, int(max_media_bytes))
+        self.max_context_bytes = max(1, int(max_context_bytes))
 
     @property
     def default_root(self) -> Path:
@@ -66,12 +82,16 @@ class WorkspaceSandbox:
         path = self.resolve(value, kind="file")
         if path.suffix.lower() not in MEDIA_EXTENSIONS:
             raise ValueError(f"Unsupported media extension: {path.suffix or '(none)'}")
+        if path.stat().st_size > self.max_media_bytes:
+            raise ValueError("Media file exceeds the configured MCP size limit")
         return path
 
     def context_file(self, value: str | Path) -> Path:
         path = self.resolve(value, kind="file")
         if path.suffix.lower() != ".json":
             raise ValueError("Context input must be a .json file")
+        if path.stat().st_size > self.max_context_bytes:
+            raise ValueError("Context file exceeds the configured MCP size limit")
         return path
 
     def repository(self, value: str | Path) -> Path:

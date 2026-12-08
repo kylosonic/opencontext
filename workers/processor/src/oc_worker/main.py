@@ -24,10 +24,21 @@ from oc_worker.providers import build_ocr, build_text, build_transcription, buil
 
 IDLE_POLL_SECONDS = 3
 HEARTBEAT_SECONDS = 30
+HEALTHCHECK_FILE = Path("/tmp/oc-worker-health")
 SHUTDOWN_POLL_SECONDS = 0.05
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 
 log = logging.getLogger("oc_worker.main")
+
+
+def _close_if_supported(resource: object) -> None:
+    close = getattr(resource, "close", None)
+    if not callable(close):
+        return
+    try:
+        close()
+    except Exception:
+        log.warning("resource_close_failed resource=%s", type(resource).__name__)
 
 
 def _configure_logging() -> None:
@@ -202,10 +213,15 @@ def _worker_loop(
                 report("claim_error")
                 log.error("worker=%s status=claim_error error=%s", settings.worker_id, exc)
                 consecutive_claim_errors += 1
-                if isinstance(exc, PermanentFailure) or consecutive_claim_errors >= 3:
+                if isinstance(exc, PermanentFailure):
                     stopped = True
                     break
-                stopper.sleep(settings.worker_error_backoff_seconds)
+                delay = min(
+                    60.0,
+                    max(1.0, settings.worker_error_backoff_seconds)
+                    * (2 ** min(consecutive_claim_errors - 1, 5)),
+                )
+                stopper.sleep(delay)
             else:
                 consecutive_claim_errors = 0
         finally:
@@ -239,6 +255,15 @@ def _heartbeat_loop(
     started.set()
     while True:
         try:
+            HEALTHCHECK_FILE.parent.mkdir(parents=True, exist_ok=True)
+            HEALTHCHECK_FILE.touch(exist_ok=True)
+        except OSError as exc:
+            log.warning(
+                "worker=%s status=healthcheck_write_error error=%s",
+                settings.worker_id,
+                exc,
+            )
+        try:
             if stopper.stop_event.is_set():
                 return
             api.heartbeat()
@@ -246,7 +271,6 @@ def _heartbeat_loop(
             log.error("worker=%s status=heartbeat_error error=%s", settings.worker_id, exc)
         except Exception:
             log.exception("worker=%s status=heartbeat_error", settings.worker_id)
-            return
         if not stopper.sleep(HEARTBEAT_SECONDS):
             return
 
@@ -258,17 +282,31 @@ def _run_once(settings: Settings) -> int:
         worker_id=settings.worker_id,
     )
     pipeline = Pipeline(api, settings)
-    outcome = _process_once(api, pipeline)
+    try:
+        outcome = _process_once(api, pipeline)
+    finally:
+        _close_if_supported(pipeline)
+        _close_if_supported(api)
     log.info("worker=%s status=%s", settings.worker_id, outcome)
     return 0
 
 
 def _check_demo_vision(settings: Settings) -> None:
     """Build every AI provider so configuration errors fail before any job."""
-    build_transcription(settings)
-    build_vision(settings)
-    build_ocr(settings)
-    build_text(settings)
+    providers = []
+    try:
+        providers.append(build_transcription(settings))
+        providers.append(build_vision(settings))
+        providers.append(build_ocr(settings))
+        providers.append(build_text(settings))
+    finally:
+        seen: set[int] = set()
+        for provider in providers:
+            client = getattr(provider, "_client", None)
+            if client is None or id(client) in seen:
+                continue
+            seen.add(id(client))
+            client.close()
 
 
 def _demo_vision_summary(settings: Settings) -> dict[str, object]:
@@ -343,6 +381,8 @@ def _drain(
     finally:
         stopper.request_stop()
         heartbeat_thread.join(timeout=2.0)
+        _close_if_supported(pipeline)
+        _close_if_supported(api)
 
 
 def _run_supervisor(settings: Settings) -> int:
@@ -386,6 +426,8 @@ def _run_supervisor(settings: Settings) -> int:
         if not any(thread.is_alive() for thread in worker_threads):
             log.error("worker=%s status=all_threads_exited", settings.worker_id)
             stopper.request_stop()
+            _close_if_supported(pipeline)
+            _close_if_supported(api)
             return 1
 
     stop_started = time.monotonic()
@@ -413,8 +455,12 @@ def _run_supervisor(settings: Settings) -> int:
             grace,
         )
         stopper.abort_active()
+        _close_if_supported(pipeline)
+        _close_if_supported(api)
         return 1
     log.info("worker=%s status=shutdown_complete", settings.worker_id)
+    _close_if_supported(pipeline)
+    _close_if_supported(api)
     return 0
 
 

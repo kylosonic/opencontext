@@ -26,6 +26,8 @@ workers/processor/build/
 
 # coverage
 coverage
+playwright-report
+test-results
 
 # os
 .DS_Store

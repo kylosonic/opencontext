@@ -5,6 +5,7 @@ import { rerunJob } from "@/server/jobs";
 import { RATE_LIMITS } from "@/server/security/rate-limit";
 import { getJob } from "@/server/jobs";
 import {
+  assertJobWorkspaceScope,
   errorWithLimit,
   jsonWithLimit,
   parseValidatedJson,
@@ -56,13 +57,12 @@ export async function POST(
           authState.limit,
         );
       }
-      if (existing.job.workspaceId !== authState.workspaceId) {
-        return errorWithLimit(
-          "FORBIDDEN",
-          "API key cannot re-run this job",
-          authState.limit,
-        );
-      }
+      const scopeDenied = assertJobWorkspaceScope(
+        authState,
+        existing.job,
+        "API key cannot re-run this job",
+      );
+      if (scopeDenied) return scopeDenied;
     }
     const result = await rerunJob(id, authState.userId, parsed.data.detailLevel);
     if (result.kind === "NOT_FOUND") {

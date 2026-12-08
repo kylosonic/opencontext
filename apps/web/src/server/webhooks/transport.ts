@@ -78,6 +78,16 @@ export function sendPinnedWebhookRequest(
   body: string,
 ): Promise<WebhookHttpResponse> {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let wallTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (
+      callback: () => void,
+    ) => {
+      if (settled) return;
+      settled = true;
+      if (wallTimer) clearTimeout(wallTimer);
+      callback();
+    };
     const requestImpl = url.protocol === "https:" ? httpsRequest : httpRequest;
     const request = requestImpl({
       protocol: url.protocol,
@@ -94,24 +104,39 @@ export function sendPinnedWebhookRequest(
     request.setTimeout(REQUEST_TIMEOUT_MS, () => {
       request.destroy(new Error("Webhook request timed out"));
     });
-    request.once("error", reject);
+    wallTimer = setTimeout(() => {
+      request.destroy(new Error("Webhook request exceeded its wall-clock limit"));
+    }, REQUEST_TIMEOUT_MS);
+    request.once("error", (error) => finish(() => reject(error)));
     request.once("response", (response) => {
       const chunks: Buffer[] = [];
       let received = 0;
+      const complete = () => {
+        finish(() =>
+          resolve({
+            statusCode: response.statusCode ?? 0,
+            bodySnippet: Buffer.concat(chunks).toString("utf8"),
+          }),
+        );
+      };
       response.on("data", (chunk: Buffer) => {
-        if (received >= MAX_RESPONSE_BYTES) return;
+        if (settled) {
+          response.destroy();
+          return;
+        }
         const remaining = MAX_RESPONSE_BYTES - received;
         const accepted = chunk.subarray(0, remaining);
         chunks.push(accepted);
         received += accepted.byteLength;
+        if (received >= MAX_RESPONSE_BYTES) {
+          // Stop a slow-read or bandwidth-drain response as soon as the safe
+          // snippet is complete rather than waiting for an attacker-sized body.
+          response.destroy();
+          complete();
+        }
       });
-      response.once("end", () => {
-        resolve({
-          statusCode: response.statusCode ?? 0,
-          bodySnippet: Buffer.concat(chunks).toString("utf8"),
-        });
-      });
-      response.once("error", reject);
+      response.once("end", complete);
+      response.once("error", (error) => finish(() => reject(error)));
     });
     request.end(body);
   });

@@ -1,4 +1,4 @@
-import { withErrorHandling } from "@/server/api-helpers";
+import { readJsonBody, withErrorHandling } from "@/server/api-helpers";
 import { prisma } from "@/server/db/prisma";
 import { consumeRateLimit, RATE_LIMITS } from "@/server/security/rate-limit";
 import {
@@ -18,36 +18,64 @@ function extractUpdates(body: Record<string, unknown>): {
   active?: boolean;
   displayName?: string;
   role?: WorkspaceRole;
+  clearDisplayName?: boolean;
+  clearCustomRole?: boolean;
 } {
-  const updates: { active?: boolean; displayName?: string; role?: WorkspaceRole } = {};
-  if (typeof body.active === "boolean") updates.active = body.active;
-  if (typeof body.displayName === "string" && body.displayName.trim()) {
-    updates.displayName = body.displayName.trim().slice(0, 120);
-  }
-  if (Array.isArray(body.roles) && body.roles[0] && typeof body.roles[0] === "object") {
-    updates.role = normalizeScimWorkspaceRole(
-      (body.roles[0] as { value?: unknown }).value,
+  const updates: ReturnType<typeof extractUpdates> = {};
+  const bool = (value: unknown): boolean | undefined =>
+    typeof value === "boolean"
+      ? value
+      : value === "true"
+        ? true
+        : value === "false"
+          ? false
+          : undefined;
+  const applyBoolean = (value: unknown) => {
+    const parsed = bool(value);
+    if (parsed !== undefined) updates.active = parsed;
+  };
+  const applyRole = (value: unknown) => {
+    if (!Array.isArray(value) || !value[0] || typeof value[0] !== "object") return;
+    const role = normalizeScimWorkspaceRole(
+      (value[0] as { value?: unknown }).value,
     );
+    updates.role = role;
+    updates.clearCustomRole = true;
+  };
+  const applyDisplayName = (value: unknown) => {
+    if (typeof value === "string" && value.trim()) {
+      updates.displayName = value.trim().slice(0, 120);
+    }
+  };
+  applyBoolean(body.active);
+  if (typeof body.displayName === "string" && body.displayName.trim()) {
+    applyDisplayName(body.displayName);
   }
+  applyRole(body.roles);
   if (Array.isArray(body.Operations)) {
     for (const op of body.Operations) {
       if (!op || typeof op !== "object") continue;
       const entry = op as { op?: unknown; path?: unknown; value?: unknown };
+      const operation = typeof entry.op === "string" ? entry.op.toLowerCase() : "replace";
+      if (!["add", "replace", "remove"].includes(operation)) continue;
       const path = typeof entry.path === "string" ? entry.path.toLowerCase() : "";
-      if (path === "active" && typeof entry.value === "boolean") {
-        updates.active = entry.value;
-      } else if (path === "displayname" && typeof entry.value === "string" && entry.value.trim()) {
-        updates.displayName = entry.value.trim().slice(0, 120);
-      } else if (path === "roles" && Array.isArray(entry.value) && entry.value[0] && typeof entry.value[0] === "object") {
-        updates.role = normalizeScimWorkspaceRole(
-          (entry.value[0] as { value?: unknown }).value,
-        );
+      if (operation === "remove" && path === "active") {
+        updates.active = false;
+      } else if (operation === "remove" && path === "displayname") {
+        updates.clearDisplayName = true;
+      } else if (operation === "remove" && path === "roles") {
+        updates.clearCustomRole = true;
+      } else if (path === "active") {
+        applyBoolean(entry.value);
+      } else if (path === "displayname") {
+        applyDisplayName(entry.value);
+      } else if (path === "roles") {
+        applyRole(entry.value);
       } else if (path === "" && entry.value && typeof entry.value === "object") {
         const val = entry.value as Record<string, unknown>;
-        if (typeof val.active === "boolean") updates.active = val.active;
-        if (typeof val.displayName === "string" && val.displayName.trim()) {
-          updates.displayName = val.displayName.trim().slice(0, 120);
-        }
+        applyBoolean(val.active);
+        applyDisplayName(val.displayName);
+        applyRole(val.roles);
       }
     }
   }
@@ -93,16 +121,18 @@ async function handleScimUserUpdate(
     );
     if (!limit.allowed) return scimErrorResponse(429, "SCIM rate limit exceeded");
 
-    let body: Record<string, unknown>;
-    try {
-      const parsed = (await request.json()) as unknown;
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return scimErrorResponse(400, "Invalid SCIM payload", "invalidSyntax");
-      }
-      body = parsed as Record<string, unknown>;
-    } catch {
+    const parsedBody = await readJsonBody(request, 16_384);
+    if (!parsedBody.ok) {
       return scimErrorResponse(400, "Request body must be valid JSON", "invalidSyntax");
     }
+    if (
+      !parsedBody.value ||
+      typeof parsedBody.value !== "object" ||
+      Array.isArray(parsedBody.value)
+    ) {
+      return scimErrorResponse(400, "Invalid SCIM payload", "invalidSyntax");
+    }
+    const body = parsedBody.value as Record<string, unknown>;
 
     const { id } = await context.params;
     const updates = extractUpdates(body);
@@ -131,16 +161,28 @@ async function handleScimUserUpdate(
       }
 
       if (updates.displayName) {
-        await tx.user.update({
-          where: { id },
-          data: { name: updates.displayName },
+        await tx.workspaceMember.update({
+          where: { workspaceId_userId: { workspaceId: authCtx.workspaceId, userId: id } },
+          data: { displayName: updates.displayName },
+        });
+      }
+
+      if (updates.clearDisplayName && !updates.displayName) {
+        await tx.workspaceMember.update({
+          where: { workspaceId_userId: { workspaceId: authCtx.workspaceId, userId: id } },
+          data: { displayName: null },
         });
       }
 
       if (updates.role && existing.role !== "OWNER") {
         await tx.workspaceMember.update({
           where: { workspaceId_userId: { workspaceId: authCtx.workspaceId, userId: id } },
-          data: { role: updates.role },
+          data: { role: updates.role, customRoleId: null },
+        });
+      } else if (updates.clearCustomRole && existing.role !== "OWNER") {
+        await tx.workspaceMember.update({
+          where: { workspaceId_userId: { workspaceId: authCtx.workspaceId, userId: id } },
+          data: { customRoleId: null },
         });
       }
 

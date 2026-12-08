@@ -11,7 +11,7 @@ import threading
 import httpx
 import pytest
 
-from oc_worker import api_client as api_module
+from oc_worker import retry as retry_module
 from oc_worker.api_client import ApiClient, run_with_retry
 from oc_worker.errors import (
     JobAbort,
@@ -53,7 +53,7 @@ def _patch_sleep(monkeypatch, delays: list[float]) -> None:
     def fake_sleep(delay: float) -> None:
         delays.append(delay)
 
-    monkeypatch.setattr(api_module.time, "sleep", fake_sleep)
+    monkeypatch.setattr(retry_module.time, "sleep", fake_sleep)
 
 
 # -- claim ---------------------------------------------------------------
@@ -104,7 +104,7 @@ def test_claim_transient_server_error_retries_with_backoff(monkeypatch) -> None:
     assert delays == [2.0, 8.0, 20.0]
 
 
-def test_claim_rate_limit_defers_without_inline_retry(monkeypatch) -> None:
+def test_claim_rate_limit_uses_bounded_inline_retry(monkeypatch) -> None:
     delays: list[float] = []
     _patch_sleep(monkeypatch, delays)
     recorder = _Recorder(
@@ -114,14 +114,13 @@ def test_claim_rate_limit_defers_without_inline_retry(monkeypatch) -> None:
         ]
     )
     api = _make_client(recorder.handler)
-    with pytest.raises(TransientFailure) as exc_info:
-        api.claim()
-    assert exc_info.value.rate_limited is True
-    assert len(recorder.requests) == 1
-    assert delays == []
+    assert api.claim() == {"job": {"id": "j1"}, "source": {}}
+    assert len(recorder.requests) == 2
+    assert len(delays) == 1
+    assert 2.0 <= delays[0] <= 60.0
 
 
-def test_retry_after_header_is_preserved_on_rate_limit(monkeypatch) -> None:
+def test_short_retry_after_is_honored_inline(monkeypatch) -> None:
     delays: list[float] = []
     _patch_sleep(monkeypatch, delays)
     recorder = _Recorder(
@@ -132,13 +131,9 @@ def test_retry_after_header_is_preserved_on_rate_limit(monkeypatch) -> None:
     )
     api = _make_client(recorder.handler)
 
-    with pytest.raises(TransientFailure) as exc_info:
-        api.claim()
-
-    assert exc_info.value.retry_after_seconds == 12.0
-    assert exc_info.value.rate_limited is True
-    assert len(recorder.requests) == 1
-    assert delays == []
+    assert api.claim() == {"job": {"id": "j1"}, "source": {}}
+    assert len(recorder.requests) == 2
+    assert delays == [12.0]
 
 
 def test_long_retry_after_defers_without_blocking_worker(monkeypatch) -> None:

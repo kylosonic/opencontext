@@ -1,6 +1,7 @@
 import type { JobStatus, Prisma } from "@prisma/client";
 import type { SourceKind } from "@kylosonic/opencontext-schemas";
 import { prisma } from "@/server/db/prisma";
+import { permissionsForMembership } from "@/server/workspaces/roles";
 import { jobToSummary } from "./serialize";
 
 /** Max jobs returned by the list endpoint (blueprint §2: "latest 50"). */
@@ -37,7 +38,7 @@ export async function listJobs(userId: string, filters: ListJobsFilters = {}) {
   const andClauses: Prisma.JobWhereInput[] = [
     {
       OR: [
-        { userId },
+        { userId, workspaceId: null },
         { workspace: { members: { some: { userId } } } },
       ],
     },
@@ -75,7 +76,10 @@ export async function listJobs(userId: string, filters: ListJobsFilters = {}) {
           name: true,
           members: {
             where: { userId },
-            select: { role: true },
+            select: {
+              role: true,
+              customRole: { select: { permissions: true } },
+            },
           },
         },
       },
@@ -93,9 +97,14 @@ export async function listJobs(userId: string, filters: ListJobsFilters = {}) {
     : rows;
 
   return matched.map((job) => {
-    const role = job.workspace?.members[0]?.role;
+    const membership = job.workspace?.members[0];
+    const permissions = membership
+      ? permissionsForMembership(membership)
+      : new Set<string>();
     const canManage =
-      job.userId === userId || role === "OWNER" || role === "ADMIN";
+      !job.workspaceId ||
+      permissions.has("jobs:edit") ||
+      (job.userId === userId && permissions.has("jobs:create"));
     return jobToSummary(job, canManage, job.workspace?.name ?? null);
   });
 }

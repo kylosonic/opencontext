@@ -8,6 +8,7 @@ export const SCIM_CONTENT_TYPE = "application/scim+json";
 
 const TOKEN_NAME_MAX = 80;
 const MAX_TOKENS_PER_WORKSPACE = 10;
+const LAST_USED_UPDATE_INTERVAL_MS = 60_000;
 
 export interface WorkspaceScimTokenSummary {
   id: string;
@@ -176,20 +177,42 @@ export async function authenticateScimToken(
       tokenHash: hashScimToken(rawToken),
       revokedAt: null,
     },
-    select: { id: true, workspaceId: true },
+    select: { id: true, workspaceId: true, lastUsedAt: true },
   });
   if (!row) return null;
 
-  await prisma.workspaceScimToken
-    .update({ where: { id: row.id }, data: { lastUsedAt: new Date() } })
-    .catch(() => undefined);
+  const now = new Date();
+  if (
+    !row.lastUsedAt ||
+    now.getTime() - row.lastUsedAt.getTime() >= LAST_USED_UPDATE_INTERVAL_MS
+  ) {
+    void prisma.workspaceScimToken
+      .updateMany({
+        where: {
+          id: row.id,
+          OR: [
+            { lastUsedAt: null },
+            {
+              lastUsedAt: {
+                lte: new Date(now.getTime() - LAST_USED_UPDATE_INTERVAL_MS),
+              },
+            },
+          ],
+        },
+        data: { lastUsedAt: now },
+      })
+      .catch(() => undefined);
+  }
 
   return { workspaceId: row.workspaceId, tokenId: row.id };
 }
 
 export function parseScimUserNameFilter(filterParam: string | null): string | null {
   if (!filterParam) return null;
-  const match = /^\s*userName\s+eq\s+"([^"]+)"\s*$/i.exec(filterParam);
+  const match =
+    /^\s*(?:userName|emails\[type\s+eq\s+"work"\]\.value)\s+eq\s+"([^"]+)"\s*$/i.exec(
+      filterParam,
+    );
   return match?.[1]?.trim().toLowerCase() ?? null;
 }
 
@@ -204,6 +227,7 @@ export function normalizeScimWorkspaceRole(raw: unknown): WorkspaceRole {
 
 export function scimUserResource(member: {
   role: WorkspaceRole;
+  displayName?: string | null;
   user: {
     id: string;
     email: string | null;
@@ -220,7 +244,11 @@ export function scimUserResource(member: {
     schemas: ["urn:ietf:params:scim:schemas:core:2.0:User"],
     id: member.user.id,
     userName,
-    displayName: member.user.name ?? userName,
+    displayName:
+      member.displayName ??
+      member.user.email ??
+      member.user.githubLogin ??
+      member.user.id,
     active: true,
     emails: member.user.email
       ? [{ value: member.user.email, primary: true, type: "work" }]

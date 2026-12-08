@@ -14,6 +14,7 @@ from oc_worker.frame_dedup import (
     hamming_distance,
     is_near_duplicate,
     pixel_rms,
+    tile_max_rms,
 )
 
 
@@ -81,6 +82,15 @@ def test_equal_luminance_colour_transition_is_not_removed(tmp_path: Path) -> Non
     assert not is_near_duplicate(red, green)
 
 
+def test_local_toast_change_survives_tile_max_rms() -> None:
+    base = bytearray([20] * (64 * 64 * 3))
+    changed = bytearray(base)
+    changed[0:3] = b"\x64\x64\x64"
+
+    assert pixel_rms(bytes(base), bytes(changed)) <= 1.25
+    assert tile_max_rms(bytes(base), bytes(changed)) > 8.0
+
+
 def test_malformed_frames_fail_open_and_comparison_resumes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -127,10 +137,12 @@ def test_two_or_fewer_frames_are_returned_without_decoding(
 def test_frame_dedup_settings_are_clamped(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FRAME_DEDUP_HASH_DISTANCE", "999")
     monkeypatch.setenv("FRAME_DEDUP_PIXEL_RMS", "-10")
+    monkeypatch.setenv("FRAME_DEDUP_TILE_RMS", "999")
 
     high = Settings.from_env()
     assert high.frame_dedup_hash_distance == 16
     assert high.frame_dedup_pixel_rms == 0.0
+    assert high.frame_dedup_tile_rms == 64.0
 
     monkeypatch.setenv("FRAME_DEDUP_HASH_DISTANCE", "-1")
     monkeypatch.setenv("FRAME_DEDUP_PIXEL_RMS", "999")
@@ -141,7 +153,9 @@ def test_frame_dedup_settings_are_clamped(monkeypatch: pytest.MonkeyPatch) -> No
 
     monkeypatch.setenv("FRAME_DEDUP_HASH_DISTANCE", "invalid")
     monkeypatch.setenv("FRAME_DEDUP_PIXEL_RMS", "invalid")
+    monkeypatch.setenv("FRAME_DEDUP_TILE_RMS", "invalid")
 
     defaults = Settings.from_env()
     assert defaults.frame_dedup_hash_distance == 2
     assert defaults.frame_dedup_pixel_rms == 1.25
+    assert defaults.frame_dedup_tile_rms == 8.0

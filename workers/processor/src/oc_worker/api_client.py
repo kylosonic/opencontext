@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import logging
 import re
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -37,75 +36,16 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from oc_worker.errors import PermanentFailure, TransientFailure, current_abort
+from oc_worker.errors import (
+    PermanentFailure,
+    TransientFailure,
+    check_abort,
+    current_abort,
+)
 from oc_worker.providers.http_status import retry_after_seconds
+from oc_worker.retry import run_with_retry
 
 log = logging.getLogger("oc_worker.api")
-
-DEFAULT_RETRIES = 3
-DEFAULT_BACKOFFS = (2.0, 8.0, 20.0)
-
-
-def run_with_retry[T](
-    fn: Callable[[], T],
-    *,
-    retries: int = DEFAULT_RETRIES,
-    backoffs: tuple[float, ...] = DEFAULT_BACKOFFS,
-    max_inline_retry_after_seconds: float = 30.0,
-    on_retry: Callable[[Exception, float], None] | None = None,
-) -> T:
-    """Execute ``fn``, retrying transient failures (jobs.md B7).
-
-    The default is the initial attempt plus up to three automatic retries,
-    sleeping 2s, 8s, and 20s between attempts. A provider-provided
-    ``Retry-After`` value takes precedence when it is longer. Failures stay
-    invisible unless every attempt is
-    exhausted, in which case the last TransientFailure is re-raised.
-    """
-    last_exc: TransientFailure | None = None
-    for attempt in range(retries + 1):
-        try:
-            return fn()
-        except TransientFailure as exc:
-            last_exc = exc
-            if exc.rate_limited:
-                log.info(
-                    "transient_failure=%s rate_limited=true deferred_retry_after=%.1fs",
-                    exc,
-                    exc.retry_after_seconds or 60.0,
-                )
-                raise
-            if (
-                exc.retry_after_seconds is not None
-                and exc.retry_after_seconds > max_inline_retry_after_seconds
-            ):
-                log.info(
-                    "transient_failure=%s deferred_retry_after=%.1fs",
-                    exc,
-                    exc.retry_after_seconds,
-                )
-                raise
-            if attempt >= retries:
-                break
-            backoff = backoffs[min(attempt, len(backoffs) - 1)]
-            delay = max(backoff, exc.retry_after_seconds or 0.0)
-            log.debug(
-                "transient_failure=%s attempt=%d/%d retry_in=%.1fs",
-                exc,
-                attempt + 1,
-                retries + 1,
-                delay,
-            )
-            if on_retry is not None:
-                on_retry(exc, delay)
-            abort = current_abort()
-            if abort is not None:
-                abort.sleep(delay)
-            else:
-                time.sleep(delay)
-    assert last_exc is not None
-    raise last_exc
-
 
 def _error_from_response(response: httpx.Response, path: str) -> PermanentFailure:
     # Streaming responses are not buffered until explicitly read. Without
@@ -141,6 +81,7 @@ class ApiClient:
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.worker_id = worker_id
+        self.timeout = timeout
         self._client = client or httpx.Client(timeout=timeout)
 
     def _headers(self) -> dict[str, str]:
@@ -149,8 +90,18 @@ class ApiClient:
             "x-worker-id": self.worker_id,
         }
 
+    def close(self) -> None:
+        self._client.close()
+
     def _url(self, path: str) -> str:
         return f"{self.base_url}{path}"
+
+    def _request_timeout(self) -> float:
+        abort = current_abort()
+        remaining = abort.remaining_seconds() if abort is not None else None
+        if remaining is None:
+            return self.timeout
+        return max(0.05, min(self.timeout, remaining))
 
     def _request(
         self,
@@ -173,6 +124,7 @@ class ApiClient:
                     json=json,
                     files=files,
                     data=data,
+                    timeout=self._request_timeout(),
                 )
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 raise TransientFailure(f"API transport error on {path}: {exc}") from exc
@@ -210,6 +162,11 @@ class ApiClient:
     def get_source(self, job_id: str) -> dict[str, Any]:
         return self._request("GET", f"/api/worker/jobs/{job_id}/source")
 
+    def stage_data(self, job_id: str) -> dict[str, Any]:
+        """Load durable outputs for already-completed resume stages."""
+        payload = self._request("GET", f"/api/worker/jobs/{job_id}/stage-data")
+        return payload if isinstance(payload, dict) else {}
+
     def _same_origin(self, url: str) -> bool:
         try:
             base = urlsplit(self.base_url)
@@ -237,7 +194,12 @@ class ApiClient:
             same_origin = self._same_origin(url)
             headers = self._headers() if same_origin else None
             try:
-                with self._client.stream("GET", url, headers=headers) as response:
+                with self._client.stream(
+                    "GET",
+                    url,
+                    headers=headers,
+                    timeout=self._request_timeout(),
+                ) as response:
                     if 300 <= response.status_code < 400:
                         raise PermanentFailure(
                             f"source download returned unexpected redirect {response.status_code}"
@@ -260,6 +222,7 @@ class ApiClient:
                     received = 0
                     with dest.open("wb") as out:
                         for chunk in response.iter_bytes():
+                            check_abort()
                             received += len(chunk)
                             if received > max_bytes:
                                 raise PermanentFailure(

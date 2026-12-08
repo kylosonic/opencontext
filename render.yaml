@@ -41,26 +41,30 @@ services:
       - key: WORKER_API_TOKEN
         sync: false
       - key: TRANSCRIPTION_PROVIDER
-        value: faster_whisper
+        sync: false
       - key: TRANSCRIPTION_MODEL
-        value: base
+        sync: false
       - key: VISION_PROVIDER
-        value: openai_compatible
+        sync: false
       - key: VISION_MODEL
-        value: hy4-flash-free
+        sync: false
       - key: VISION_FALLBACK_MODELS
-        value: glm-5.3-flash
+        sync: false
       - key: VISION_REQUEST_INTERVAL_SECONDS
         value: "5"
       - key: VISION_CONCURRENCY
         value: "1"
       - key: VISION_MAX_FRAMES
         value: "60"
+      - key: FRAME_SAMPLING_MODE
+        value: hybrid
+      - key: SCENE_CHANGE_THRESHOLD
+        value: "0.25"
       - key: OCR_PROVIDER
-        value: vision
+        sync: false
       - key: TEXT_PROVIDER
-        value: template
+        sync: false
       - key: OPENAI_BASE_URL
-        value: https://opencode.ai/inference/go/openai/v1
+        sync: false
       - key: OPENAI_API_KEY
         sync: false

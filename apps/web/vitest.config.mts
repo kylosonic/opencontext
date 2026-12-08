@@ -12,10 +12,7 @@ export default defineConfig({
     maxWorkers: 1,
     globalSetup: ["./vitest.global-setup.ts"],
     setupFiles: ["./vitest.setup.ts"],
-    include: [
-      "src/server/__tests__/**/*.test.ts",
-      "src/components/__tests__/**/*.test.tsx",
-    ],
+    include: ["src/**/*.test.{ts,tsx}"],
     testTimeout: 30_000,
     hookTimeout: 120_000,
   },

@@ -8,7 +8,9 @@ import { fileURLToPath } from "node:url";
  */
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const databasePath = path.join(dirname, "prisma", "test.db");
-process.env.DATABASE_URL = `file:${databasePath.replaceAll("\\", "/")}`;
+process.env.DATABASE_URL =
+  process.env.OPENCONTEXT_TEST_DATABASE_URL?.trim() ||
+  `file:${databasePath.replaceAll("\\", "/")}`;
 process.env.WORKER_API_TOKEN = "test-worker-token";
 process.env.STORAGE_PROVIDER = "local";
 process.env.STORAGE_PATH = ".test-storage";

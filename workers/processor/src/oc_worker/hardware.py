@@ -67,7 +67,9 @@ def detect_hardware() -> HardwareInfo:
     """Detect local compute accelerators without requiring heavy ML imports."""
     ct2_cuda = _detect_cuda_count_via_ctranslate2()
     cuda_count = (
-        ct2_cuda if ct2_cuda is not None and ct2_cuda > 0 else _detect_cuda_count_via_nvidia_smi()
+        ct2_cuda
+        if ct2_cuda is not None
+        else _detect_cuda_count_via_nvidia_smi()
     )
     if cuda_count > 0:
         return HardwareInfo(

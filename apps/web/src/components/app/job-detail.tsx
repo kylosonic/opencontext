@@ -96,6 +96,7 @@ export function JobDetailClient({
     preparing,
     setPreparing,
     signedOut,
+    deleted,
     reconnecting,
     now,
     pollEpochRef,
@@ -114,6 +115,7 @@ export function JobDetailClient({
 
   const renderMode = useMemo(() => {
     if (signedOut) return "signed-out" as const;
+    if (deleted) return "deleted" as const;
     if (preparing) return "preparing" as const;
     if (active) return "active" as const;
     if (job.status === "FAILED") return "failed" as const;
@@ -122,7 +124,7 @@ export function JobDetailClient({
     }
     // Terminal but result props not here yet (rare; refresh will deliver).
     return "preparing" as const;
-  }, [signedOut, preparing, active, job.status, resultView]);
+  }, [signedOut, deleted, preparing, active, job.status, resultView]);
 
   const headerView = useMemo(() => jobHeaderView(job), [job]);
   const checklist = useMemo(
@@ -544,6 +546,19 @@ export function JobDetailClient({
             className="mt-4"
           >
             Sign in again
+          </ButtonLink>
+        </Card>
+      )}
+
+      {renderMode === "deleted" && (
+        <Card role="status" className="max-w-lg">
+          <h2 className="text-base font-semibold text-ink">Job deleted</h2>
+          <p className="mt-2 text-sm leading-relaxed text-ink-muted">
+            This job was removed in another tab or session. No further live
+            updates will be requested.
+          </p>
+          <ButtonLink href="/app/jobs" variant="secondary" size="sm" className="mt-4">
+            View jobs
           </ButtonLink>
         </Card>
       )}

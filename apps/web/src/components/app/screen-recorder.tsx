@@ -99,6 +99,7 @@ export function ScreenRecorder({
   const composedStreamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContextLike | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const recordedBytesRef = useRef(0);
   const startedAtRef = useRef(0);
   const elapsedBeforePauseRef = useRef(0);
   const [supported] = useState(
@@ -117,6 +118,7 @@ export function ScreenRecorder({
   const [recording, setRecording] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
 
   function releaseMedia(): void {
     stopStream(profileStream(composedStreamRef.current, displayStreamRef.current));
@@ -125,6 +127,15 @@ export function ScreenRecorder({
     composedStreamRef.current = null;
     displayStreamRef.current = null;
     microphoneStreamRef.current = null;
+    const context = audioContextRef.current;
+    audioContextRef.current = null;
+    if (context) void context.close().catch(() => undefined);
+  }
+
+  function releaseMicrophone(): void {
+    stopStream(microphoneStreamRef.current);
+    microphoneStreamRef.current = null;
+    composedStreamRef.current = null;
     const context = audioContextRef.current;
     audioContextRef.current = null;
     if (context) void context.close().catch(() => undefined);
@@ -148,7 +159,7 @@ export function ScreenRecorder({
       const next = elapsedBeforePauseRef.current + Date.now() - startedAtRef.current;
       setElapsedMs(next);
       if (next >= MAX_RECORDING_MS) {
-        setError("Recording stopped at the 10-minute browser limit.");
+        setWarning("Recording stopped at the 10-minute browser limit.");
         recorderRef.current?.stop();
       }
     }, 250);
@@ -171,6 +182,7 @@ export function ScreenRecorder({
       return;
     }
     setError(null);
+    setWarning(null);
     setRecording(null);
     if (previewUrl) {
       URL.revokeObjectURL(previewUrl);
@@ -180,6 +192,7 @@ export function ScreenRecorder({
     elapsedBeforePauseRef.current = 0;
     setElapsedMs(0);
     setRecordedBytes(0);
+    recordedBytesRef.current = 0;
 
     try {
       setState("starting");
@@ -193,6 +206,10 @@ export function ScreenRecorder({
         "ended",
         () => {
           const recorder = recorderRef.current;
+          if (recorder?.state === "recording") {
+            elapsedBeforePauseRef.current += Date.now() - startedAtRef.current;
+            setElapsedMs(elapsedBeforePauseRef.current);
+          }
           if (recorder && recorder.state !== "inactive") recorder.stop();
         },
         { once: true },
@@ -200,29 +217,43 @@ export function ScreenRecorder({
       let composed = display;
 
       if (includeMicrophone) {
-        const microphone = await navigator.mediaDevices.getUserMedia({
-          audio: true,
-        });
-        microphoneStreamRef.current = microphone;
-        const AudioContextClass = audioContextConstructor();
-        if (!AudioContextClass) {
-          stopStream(microphone);
-          throw new Error("This browser cannot mix microphone audio.");
-        }
-        const context = new AudioContextClass();
-        audioContextRef.current = context;
-        const destination = context.createMediaStreamDestination();
-        for (const stream of [display, microphone]) {
-          if (stream.getAudioTracks().length > 0) {
-            context.createMediaStreamSource(stream).connect(destination);
+        try {
+          const microphone = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+          });
+          microphoneStreamRef.current = microphone;
+          const AudioContextClass = audioContextConstructor();
+          if (!AudioContextClass) {
+            stopStream(microphone);
+            throw new Error("This browser cannot mix microphone audio.");
           }
+          const context = new AudioContextClass();
+          audioContextRef.current = context;
+          const destination = context.createMediaStreamDestination();
+          for (const stream of [display, microphone]) {
+            if (stream.getAudioTracks().length > 0) {
+              context.createMediaStreamSource(stream).connect(destination);
+            }
+          }
+          await context.resume?.();
+          composed = new MediaStream([
+            ...display.getVideoTracks(),
+            ...destination.stream.getAudioTracks(),
+          ]);
+          composedStreamRef.current = composed;
+        } catch (microphoneError) {
+          releaseMicrophone();
+          // Keep the display stream and continue with display-only recording.
+          displayStreamRef.current = display;
+          composed = display;
+          setIncludeMicrophone(false);
+          setWarning(
+            microphoneError instanceof DOMException &&
+              microphoneError.name === "NotAllowedError"
+              ? "Microphone access was denied. Recording screen-only audio instead."
+              : "Microphone audio could not be started. Recording screen-only audio instead.",
+          );
         }
-        await context.resume?.();
-        composed = new MediaStream([
-          ...display.getVideoTracks(),
-          ...destination.stream.getAudioTracks(),
-        ]);
-        composedStreamRef.current = composed;
       }
 
       const selectedMime = preferredMimeType();
@@ -236,14 +267,15 @@ export function ScreenRecorder({
 
       recorder.ondataavailable = (event) => {
         if (!event.data || event.data.size === 0) return;
-        const current = chunksRef.current.reduce((sum, chunk) => sum + chunk.size, 0);
+        const current = recordedBytesRef.current;
         if (current + event.data.size > MAX_BYTES) {
-          setError("Recording stopped before it exceeded the 500 MB upload limit.");
+          setWarning("Recording stopped before it exceeded the 500 MB upload limit.");
           if (recorder.state !== "inactive") recorder.stop();
           return;
         }
         chunksRef.current.push(event.data);
-        setRecordedBytes(current + event.data.size);
+        recordedBytesRef.current = current + event.data.size;
+        setRecordedBytes(recordedBytesRef.current);
       };
 
       recorder.onerror = () => {
@@ -254,6 +286,9 @@ export function ScreenRecorder({
       };
 
       recorder.onstop = () => {
+        if (recorder.state === "recording") {
+          elapsedBeforePauseRef.current += Date.now() - startedAtRef.current;
+        }
         const chunks = chunksRef.current;
         releaseMedia();
         if (chunks.length === 0) {
@@ -331,8 +366,10 @@ export function ScreenRecorder({
     setRecording(null);
     setElapsedMs(0);
     setRecordedBytes(0);
+    recordedBytesRef.current = 0;
     chunksRef.current = [];
     setError(null);
+    setWarning(null);
     setState("idle");
   }
 
@@ -423,6 +460,11 @@ export function ScreenRecorder({
       {error && (
         <p role="alert" className="mt-3 text-sm text-err">
           {error}
+        </p>
+      )}
+      {warning && (
+        <p role="status" className="mt-3 text-sm text-warn">
+          {warning}
         </p>
       )}
 

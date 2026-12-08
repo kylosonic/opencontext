@@ -258,6 +258,9 @@ async function ensureStripeCustomer(
       subscriptionStatus: null,
       currentPeriodEnd: null,
       cancelAtPeriodEnd: false,
+      lastStripeEventCreated: 0,
+      usageBilledMicros: 0,
+      usageBilledCents: 0,
     },
     select: { stripeCustomerId: true },
   });
@@ -305,7 +308,7 @@ export async function checkoutSessionForUser(
   });
   if (
     account?.stripeMode === configResult.config.mode &&
-    (account.stripeSubscriptionId ||
+    (Boolean(account.stripeSubscriptionId) &&
       statusBlocksNewCheckout(account.subscriptionStatus))
   ) {
     return { kind: "ALREADY_SUBSCRIBED" };
@@ -451,6 +454,7 @@ async function findAccountForSubscription(
 async function syncSubscription(
   subscription: StripeSubscriptionLike,
   eventType: string,
+  eventCreated: number,
 ): Promise<boolean> {
   const account = await findAccountForSubscription(subscription);
   if (!account) return false;
@@ -461,17 +465,24 @@ async function syncSubscription(
   const state = subscriptionState(effective);
   if (!state) return false;
 
-  await prisma.billingAccount.update({
-    where: { id: account.id },
+  // Stripe does not guarantee webhook delivery order. Persist the event
+  // timestamp and ignore a late event generated before the state we already
+  // applied, so an old subscription cannot overwrite a newer active one.
+  const updated = await prisma.billingAccount.updateMany({
+    where: {
+      id: account.id,
+      lastStripeEventCreated: { lte: eventCreated },
+    },
     data: {
       stripeSubscriptionId: subscription.id,
       stripePriceId: state.priceId,
       subscriptionStatus: state.status,
       currentPeriodEnd: state.currentPeriodEnd,
       cancelAtPeriodEnd: state.cancelAtPeriodEnd,
+      lastStripeEventCreated: eventCreated,
     },
   });
-  return true;
+  return updated.count > 0;
 }
 
 export type StripeWebhookResult =
@@ -526,6 +537,7 @@ export async function processStripeWebhook(
       handled = await syncSubscription(
         event.data.object as unknown as StripeSubscriptionLike,
         event.type,
+        event.created,
       );
     } else if (event.type === "checkout.session.completed") {
       const session = event.data.object as unknown as {
@@ -557,7 +569,7 @@ export async function processStripeWebhook(
             },
           };
         }
-        handled = await syncSubscription(subscription, event.type);
+        handled = await syncSubscription(subscription, event.type, event.created);
       }
     }
 

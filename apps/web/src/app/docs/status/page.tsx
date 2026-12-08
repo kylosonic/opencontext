@@ -73,7 +73,9 @@ export default function StatusPage() {
           </p>
           <div className="mt-3 border-l-2 border-line-strong pl-4 text-ink-faint">
             The public site can lag the repository. Production worker status is
-            separate from the published v0.1.3 packages.
+            separate from the published v0.1.3 packages. The repository source
+            is preparing v0.1.4; registry availability is reported by the
+            protected release workflow rather than assumed by this page.
           </div>
         </section>
 

@@ -6,27 +6,42 @@ import argparse
 import json
 import os
 from collections.abc import Sequence
+from pathlib import Path
 
 from oc_worker.errors import PermanentFailure
-from oc_worker.pdf import _PDF_RESULT_PREFIX, _render_pdf_stream
+from oc_worker.pdf import _render_pdf_stream
 
 
-def _write_result(payload: dict[str, object]) -> None:
-    print(_PDF_RESULT_PREFIX + json.dumps(payload, separators=(",", ":")), flush=True)
+def _write_result(path: Path, payload: dict[str, object]) -> None:
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(
+        json.dumps(payload, separators=(",", ":")),
+        encoding="utf-8",
+    )
+    temporary.replace(path)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--input-fd", type=int, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--input-fd", type=int)
+    source.add_argument("--input")
     parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--result-path", required=True)
     parser.add_argument("--max-pages", type=int, required=True)
     parser.add_argument("--max-width", type=int, required=True)
     parser.add_argument("--max-height", type=int, required=True)
     parser.add_argument("--max-page-pixels", type=int, required=True)
     args = parser.parse_args(argv)
+    result_path = Path(args.result_path)
 
     try:
-        with os.fdopen(args.input_fd, "rb", closefd=True) as stream:
+        stream = (
+            os.fdopen(args.input_fd, "rb", closefd=True)
+            if args.input_fd is not None
+            else open(args.input, "rb")  # noqa: SIM115 - closed by with below
+        )
+        with stream:
             pages = _render_pdf_stream(
                 stream,
                 args.output_dir,
@@ -36,6 +51,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 max_page_pixels=args.max_page_pixels,
             )
         _write_result(
+            result_path,
             {
                 "ok": True,
                 "pages": [
@@ -50,10 +66,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 0
     except PermanentFailure as exc:
-        _write_result({"ok": False, "kind": "permanent", "error": str(exc)})
+        _write_result(
+            result_path,
+            {"ok": False, "kind": "permanent", "error": str(exc)},
+        )
         return 2
     except BaseException:  # noqa: BLE001 - never expose parser internals to the worker
-        _write_result({"ok": False, "kind": "internal", "error": "PDF renderer failed"})
+        _write_result(
+            result_path,
+            {"ok": False, "kind": "internal", "error": "PDF renderer failed"},
+        )
         return 3
 
 
