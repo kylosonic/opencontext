@@ -1,0 +1,28 @@
+{
+  "name": "@opencontext/launch-video",
+  "version": "0.1.4",
+  "private": true,
+  "description": "Remotion launch film for OpenContext",
+  "scripts": {
+    "dev": "remotion studio src/index.ts",
+    "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "render": "remotion render src/index.ts OpenContextLaunch out/opencontext-launch.mp4 --codec=h264",
+    "render:preview": "remotion render src/index.ts OpenContextLaunch out/opencontext-launch-preview.mp4 --codec=h264 --scale=0.5 --crf=24",
+    "still": "remotion still src/index.ts OpenContextLaunch out/review-frame.png"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.3.1",
+    "@fontsource/jetbrains-mono": "5.3.1",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "remotion": "4.0.549"
+  },
+  "devDependencies": {
+    "@remotion/cli": "4.0.549",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.2.5",
+    "typescript": "5.9.3"
+  }
+}
