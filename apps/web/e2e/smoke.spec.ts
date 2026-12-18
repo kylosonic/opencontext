@@ -13,6 +13,40 @@ async function signIn(page: Page, callbackUrl = "/app/new"): Promise<void> {
   await expect(page).toHaveURL(new RegExp(callbackUrl.replaceAll("/", "\\/")));
 }
 
+test("landing page exposes OpenGraph and Twitter Card preview metadata and assets", async ({ page }) => {
+  const response = await page.goto("/");
+  expect(response?.status()).toBe(200);
+
+  await expect(page.locator('meta[property="og:title"]')).toHaveAttribute(
+    "content",
+    /OpenContext/,
+  );
+  await expect(page.locator('meta[property="og:description"]')).toHaveAttribute(
+    "content",
+    /structured context/i,
+  );
+  await expect(page.locator('meta[property="og:image:width"]')).toHaveAttribute(
+    "content",
+    "1200",
+  );
+  await expect(page.locator('meta[property="og:image:height"]')).toHaveAttribute(
+    "content",
+    "630",
+  );
+  await expect(page.locator('meta[name="twitter:card"]')).toHaveAttribute(
+    "content",
+    "summary_large_image",
+  );
+
+  const ogImageUrl = await page
+    .locator('meta[property="og:image"]')
+    .getAttribute("content");
+  expect(ogImageUrl).toBeTruthy();
+  const imageResponse = await page.request.get(new URL(ogImageUrl!).pathname);
+  expect(imageResponse.status()).toBe(200);
+  expect(imageResponse.headers()["content-type"]).toContain("image/png");
+});
+
 test("sign-in routes expose restrictive browser policy headers", async ({ page }) => {
   const response = await page.goto("/auth/signin");
   expect(response?.status()).toBe(200);

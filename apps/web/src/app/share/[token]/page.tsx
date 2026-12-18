@@ -1,8 +1,10 @@
+import { cache } from "react";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
 import { Container } from "@/components/ui/container";
+import { buildSharedJobMetadata } from "@/lib/metadata";
 import { getSharedJob } from "@/server/jobs";
 import { buildResultView } from "@/server/jobs/jobViews";
 import { loadJobResultsData } from "@/server/jobs/loadJobResults";
@@ -10,11 +12,24 @@ import { SharedViewer } from "./shared-viewer";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: "Shared context — OpenContext",
-  description: "A read-only OpenContext analysis shared by its owner.",
-  robots: { index: false, follow: false },
-};
+const loadSharedJob = cache((token: string) => getSharedJob(token));
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ token: string }>;
+}): Promise<Metadata> {
+  const { token } = await params;
+  const shared = await loadSharedJob(token);
+  return buildSharedJobMetadata(
+    shared
+      ? {
+          displayName: shared.job.displayName,
+          sourceKind: shared.job.source?.kind ?? null,
+        }
+      : null,
+  );
+}
 
 export default async function PublicSharePage({
   params,
@@ -22,7 +37,7 @@ export default async function PublicSharePage({
   params: Promise<{ token: string }>;
 }) {
   const { token } = await params;
-  const shared = await getSharedJob(token);
+  const shared = await loadSharedJob(token);
   if (!shared) notFound();
 
   const data = await loadJobResultsData(shared.job.id);

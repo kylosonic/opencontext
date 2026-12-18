@@ -1,0 +1,1 @@
+OpenContext — Give text-only AI agents eyes and ears. Convert videos, audio, images, and PDFs into timestamped, evidence-linked context.

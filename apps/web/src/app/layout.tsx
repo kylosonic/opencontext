@@ -1,15 +1,8 @@
 import type { Metadata, Viewport } from "next";
-import { FAVICON_DATA_URI } from "@/components/logo";
+import { buildRootMetadata } from "@/lib/metadata";
 import "./globals.css";
 
-export const metadata: Metadata = {
-  title: "OpenContext — Give text-only AI agents eyes and ears",
-  description:
-    "OpenContext converts videos, audio recordings, images, and PDFs into structured context that text-only LLMs and coding agents can understand.",
-  icons: {
-    icon: FAVICON_DATA_URI,
-  },
-};
+export const metadata: Metadata = buildRootMetadata();
 
 export const viewport: Viewport = {
   width: "device-width",
