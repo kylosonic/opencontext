@@ -69,13 +69,17 @@ updates:
         patterns:
           - "*"
     ignore:
-      # Runtime major upgrades require separate driver and compatibility suites.
+      # Runtime major/minor upgrades require separate driver and compatibility suites.
       - dependency-name: "node"
         update-types:
           - "version-update:semver-major"
       - dependency-name: "nvidia/cuda"
         update-types:
           - "version-update:semver-major"
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
     labels:
       - "dependencies"
       - "docker"
