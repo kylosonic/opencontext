@@ -27,3 +27,5 @@ MASTER*
 apps/web/storage
 apps/web/prisma/.generated
 docs
+apps/launch-video/out
+apps/launch-video/public

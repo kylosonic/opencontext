@@ -22,3 +22,5 @@ docs/
 **/*.egg-info/
 apps/web/prisma/.generated/
 MASTER*
+apps/launch-video/out/
+apps/launch-video/public/
