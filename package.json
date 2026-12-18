@@ -38,6 +38,6 @@
     "build": "npm run build --workspace @kylosonic/opencontext-schemas && npm run build --workspace @kylosonic/opencontext-sdk && npm run build --workspace web"
   },
   "devDependencies": {
-    "js-yaml": "^5.5.0"
+    "js-yaml": "^5.6.0"
   }
 }
