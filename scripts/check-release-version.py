@@ -65,6 +65,7 @@ def main(argv: list[str] | None = None) -> int:
     npm_paths = {
         "root": root / "package.json",
         "web": root / "apps" / "web" / "package.json",
+        "launch-video": root / "apps" / "launch-video" / "package.json",
         "config": root / "packages" / "config" / "package.json",
         "schemas": root / "packages" / "schemas" / "package.json",
         "sdk": root / "packages" / "sdk" / "package.json",
@@ -99,6 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     lock_versions = {
         "root": lock_packages.get("", {}).get("version"),
         "web": lock_packages.get("apps/web", {}).get("version"),
+        "launch-video": lock_packages.get("apps/launch-video", {}).get("version"),
         "config": lock_packages.get("packages/config", {}).get("version"),
         "schemas": lock_packages.get("packages/schemas", {}).get("version"),
         "sdk": lock_packages.get("packages/sdk", {}).get("version"),
