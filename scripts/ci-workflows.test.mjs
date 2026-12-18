@@ -58,7 +58,7 @@ test("Dependabot Docker updates ignore Python minor and major upgrades", async (
   assert.ok(pythonIgnore?.["update-types"]?.includes("version-update:semver-minor"));
 });
 
-test("security-audit workflow disables Buildx cache on scheduled and manual container scans", async () => {
+test("security-audit workflow disables Buildx cache so OS security upgrades always run", async () => {
   const workflow = loadYaml(
     await readFile(path.join(root, ".github/workflows/security-audit.yml"), "utf8"),
   );
@@ -69,10 +69,8 @@ test("security-audit workflow disables Buildx cache on scheduled and manual cont
     (step) => typeof step?.uses === "string" && step.uses.startsWith("docker/build-push-action@"),
   );
   assert.ok(buildStep, "container-audit job is missing docker/build-push-action step");
-  assert.equal(
-    buildStep.with?.["no-cache"],
-    "${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}",
-  );
+  assert.equal(buildStep.with?.["no-cache"], true);
+  assert.equal(buildStep.with?.["cache-from"], undefined);
 });
 
 test("release workflow cancels superseded non-tag runs and gates publishing on v-tags", async () => {
@@ -89,4 +87,14 @@ test("release workflow cancels superseded non-tag runs and gates publishing on v
       "github.ref_type == 'tag' && startsWith(github.ref_name, 'v')",
     );
   }
+  const containerImages = workflow?.jobs?.["container-images"];
+  assert.ok(containerImages && Array.isArray(containerImages.steps));
+  const releaseBuildStep = containerImages.steps.find(
+    (step) => typeof step?.uses === "string" && step.uses.startsWith("docker/build-push-action@"),
+  );
+  assert.ok(releaseBuildStep, "container-images job is missing docker/build-push-action step");
+  assert.equal(
+    releaseBuildStep.with?.["no-cache"],
+    "${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'v') }}",
+  );
 });

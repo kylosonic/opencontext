@@ -172,6 +172,7 @@ jobs:
         with:
           context: .
           file: ${{ matrix.dockerfile }}
+          no-cache: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'v') }}
           push: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'v') }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
