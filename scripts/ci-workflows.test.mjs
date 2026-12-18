@@ -58,6 +58,25 @@ test("Dependabot Docker updates ignore Python minor and major upgrades", async (
   assert.ok(pythonIgnore?.["update-types"]?.includes("version-update:semver-minor"));
 });
 
+test("Dependabot pip updates block PyAV 19+ range widening", async () => {
+  const config = loadYaml(
+    await readFile(path.join(root, ".github/dependabot.yml"), "utf8"),
+  );
+  assert.ok(config && typeof config === "object" && Array.isArray(config.updates));
+
+  const pipUpdate = config.updates.find(
+    (entry) =>
+      entry?.["package-ecosystem"] === "pip" && entry?.directory === "/workers/processor",
+  );
+  assert.ok(pipUpdate, "dependabot.yml is missing /workers/processor pip configuration");
+  assert.ok(Array.isArray(pipUpdate.ignore));
+
+  const avIgnore = pipUpdate.ignore.find((entry) => entry?.["dependency-name"] === "av");
+  assert.ok(avIgnore, "dependabot.yml pip config must ignore av >= 19.0.0");
+  assert.ok(avIgnore.versions?.includes(">= 19.0.0"));
+  assert.equal(avIgnore["update-types"], undefined);
+});
+
 test("security-audit workflow disables Buildx cache so OS security upgrades always run", async () => {
   const workflow = loadYaml(
     await readFile(path.join(root, ".github/workflows/security-audit.yml"), "utf8"),

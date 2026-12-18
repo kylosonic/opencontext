@@ -35,9 +35,11 @@ updates:
           - "patch"
     ignore:
       # Faster Whisper 1.2.1 still uses a PyAV API removed in PyAV 19.
+      # Use explicit version bounds because pip range-widening (<19 -> <20)
+      # is not filtered by version-update:semver-major.
       - dependency-name: "av"
-        update-types:
-          - "version-update:semver-major"
+        versions:
+          - ">= 19.0.0"
     labels:
       - "dependencies"
       - "python"
